@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <title>SHUTO ALPHARD DRIVE — 首都高 湾岸線・山手トンネル・3号渋谷線</title>
+    <meta
+      name="description"
+      content="40系トヨタ アルファードで首都高 湾岸線から大井JCT、山手トンネル、大橋JCT螺旋ループを経て3号渋谷線まで実写級3Dとリアル物理・音響で走破するドライブシミュレーター"
+    />
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23005ca9'/%3E%3Ctext x='32' y='44' font-family='sans-serif' font-weight='800' font-size='32' text-anchor='middle' fill='white'%3EB%3C/text%3E%3C/svg%3E"
+    />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Noto+Sans+JP:wght@400;500;700;800&display=swap"
+      rel="stylesheet"
+    />
+  </head>
+  <body>
+    <canvas id="sim-canvas"></canvas>
+
+    <!-- Loading Progress Screen -->
+    <div id="loading-screen" class="overlay-screen">
+      <div class="loading-box">
+        <div class="loading-brand">SHUTO EXPRESSWAY</div>
+        <div class="loading-sub">Blender 3Dアセット・物理モデルを読み込み中...</div>
+        <div class="loading-bar"><div id="loading-fill" class="loading-fill"></div></div>
+      </div>
+    </div>
+
+    <!-- Cinematic Title & Launch Overlay (Over Live 3D Bayshore Showcase!) -->
+    <div id="launch-overlay" class="launch-overlay hidden">
+      <div class="launch-card">
+        <div class="launch-eyebrow">METROPOLITAN EXPRESSWAY SIMULATOR</div>
+        <h1>SHUTO ALPHARD DRIVE</h1>
+        <p class="launch-route">
+          <span class="tag tag-b">B 湾岸線</span>
+          <span class="arrow">→</span>
+          <span class="tag tag-c2">大井JCT</span>
+          <span class="arrow">→</span>
+          <span class="tag tag-c2">C2 山手トンネル</span>
+          <span class="arrow">→</span>
+          <span class="tag tag-jct">大橋JCT</span>
+          <span class="arrow">→</span>
+          <span class="tag tag-s3">3号渋谷線</span>
+        </p>
+
+        <div class="launch-options">
+          <div class="opt-group">
+            <label>時間帯 / ATMOSPHERE</label>
+            <div class="pill-row" id="launch-time-pills">
+              <button class="pill active" data-time="dusk">黄昏 Dusk</button>
+              <button class="pill" data-time="day">昼間 Day</button>
+              <button class="pill" data-time="night">深夜 Night</button>
+            </div>
+          </div>
+          <div class="opt-group">
+            <label>アルファード ボディカラー</label>
+            <div class="pill-row" id="launch-paint-pills">
+              <button class="pill active" data-paint="pearl">プラチナホワイトパール</button>
+              <button class="pill" data-paint="black">ブラック</button>
+              <button class="pill" data-paint="silver">シルバーメタリック</button>
+            </div>
+          </div>
+        </div>
+
+        <button id="btn-start-drive" class="btn-drive">
+          <span>エンジン始動 / DRIVE</span>
+          <small>サウンドON・物理シミュレーション開始</small>
+        </button>
+
+        <div class="controls-grid">
+          <div><kbd>W</kbd><kbd>↑</kbd> アクセル</div>
+          <div><kbd>S</kbd><kbd>↓</kbd> ブレーキ / 後退</div>
+          <div><kbd>A</kbd><kbd>D</kbd> ステアリング</div>
+          <div><kbd>Space</kbd> サイドブレーキ</div>
+          <div><kbd>C</kbd> 視点切替 (運転席/後方)</div>
+          <div><kbd>Q</kbd><kbd>E</kbd> パドルシフト</div>
+          <div><kbd>Z</kbd><kbd>X</kbd><kbd>H</kbd> ウインカー / ハザード</div>
+          <div><kbd>L</kbd> ライト / <kbd>F</kbd> ホーン / <kbd>T</kbd> 物理計器</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- In-Drive Luxury Cockpit HUD -->
+    <div id="hud-root" class="hud-root hidden">
+      <!-- Top-Left: Metropolitan Expressway Navigation + Live Minimap -->
+      <aside class="nav-panel">
+        <div class="nav-header">
+          <div id="nav-shield" class="route-shield">B</div>
+          <div class="nav-titles">
+            <div id="nav-section-ja" class="nav-ja">首都高 B 湾岸線</div>
+            <div id="nav-section-en" class="nav-en">BAYSHORE ROUTE (WANGAN)</div>
+          </div>
+        </div>
+        <div class="nav-next">
+          <span id="nav-next-landmark">大井JCT まで 2.50 km</span>
+          <span id="nav-dist-total" class="nav-km">0.06 / 9.8 km</span>
+        </div>
+        <div class="nav-progress-track">
+          <div id="nav-progress-fill" class="nav-progress-fill"></div>
+        </div>
+        <div class="minimap-wrap">
+          <canvas id="minimap-canvas" width="160" height="118"></canvas>
+          <span class="minimap-label">ROUTE RADAR</span>
+        </div>
+      </aside>
+
+      <!-- Top-Center: Cinematic Section Entry Toast -->
+      <div id="section-toast" class="section-toast">
+        <div id="toast-title" class="toast-title">C2 中央環状線 山手トンネル</div>
+        <div id="toast-sub" class="toast-sub">YAMATE TUNNEL (SUBTERRANEAN)</div>
+      </div>
+
+      <!-- Top-Right: Compact Interactive Controls Strip -->
+      <div class="top-toolbar">
+        <div class="toolbar-row">
+          <button id="btn-cam" class="tool-btn" title="視点切替 (C)">視点: 後方</button>
+          <button id="btn-time" class="tool-btn" title="時間帯切替">黄昏</button>
+          <button id="btn-paint" class="tool-btn" title="ボディカラー">パール白</button>
+          <button id="btn-mode" class="tool-btn" title="走行モード (M)">NORMAL</button>
+          <button id="btn-telem" class="tool-btn" title="物理テレメトリー (T)">物理計器</button>
+          <button id="btn-mute" class="tool-btn" title="サウンドON/OFF">音 ON</button>
+        </div>
+        <div class="toolbar-row jump-row">
+          <span class="jump-label">区間移動:</span>
+          <button class="jump-btn" data-jump="60">湾岸線</button>
+          <button class="jump-btn" data-jump="2520">大井JCT</button>
+          <button class="jump-btn" data-jump="3200">山手トンネル</button>
+          <button class="jump-btn" data-jump="6120">大橋JCT螺旋</button>
+          <button class="jump-btn" data-jump="7520">3号渋谷線</button>
+        </div>
+      </div>
+
+      <!-- Bottom-Left: Real-Time 4-Wheel Suspension & G-Force Telemetry (Toggleable with T) -->
+      <section id="telemetry-panel" class="telemetry-panel">
+        <div class="telem-title">40系アルファード 物理テレメトリー</div>
+        <div class="telem-body">
+          <div class="gforce-box">
+            <div class="gforce-cross-h"></div>
+            <div class="gforce-cross-v"></div>
+            <div class="gforce-ring"></div>
+            <div id="gforce-dot" class="gforce-dot"></div>
+          </div>
+          <div class="telem-loads">
+            <div class="load-row"><span>FL</span><div class="load-bar"><div id="load-fl"></div><span>5.9kN</span></div></div>
+            <div class="load-row"><span>FR</span><div class="load-bar"><div id="load-fr"></div><span>5.9kN</span></div></div>
+            <div class="load-row"><span>RL</span><div class="load-bar"><div id="load-rl"></div><span>5.0kN</span></div></div>
+            <div class="load-row"><span>RR</span><div class="load-bar"><div id="load-rr"></div><span>5.0kN</span></div></div>
+          </div>
+        </div>
+        <div class="telem-foot">
+          <span id="gforce-text">LAT 0.00G / LONG 0.00G</span>
+          <span id="roll-pitch-text">ROLL 0.0° PITCH 0.0°</span>
+        </div>
+      </section>
+
+      <!-- Bottom-Right: Alphard 12.3-inch TFT Digital Instrument Cluster -->
+      <section class="cluster-panel">
+        <div class="cluster-indicators">
+          <span id="ind-turn-l" class="ind-arrow">◀</span>
+          <span id="ind-lights" class="ind-pill">LED</span>
+          <span id="ind-abs" class="ind-pill">ABS</span>
+          <span id="ind-vsc" class="ind-pill">VSC</span>
+          <span id="ind-turn-r" class="ind-arrow">▶</span>
+        </div>
+
+        <div class="cluster-main">
+          <div class="speed-limit-sign" id="hud-speed-limit">80</div>
+
+          <div class="tach-wrap">
+            <svg viewBox="0 0 110 110" class="tach-svg">
+              <circle cx="55" cy="55" r="40" class="tach-bg" />
+              <circle cx="55" cy="55" r="40" id="hud-rpm-arc" class="tach-arc" />
+            </svg>
+            <div class="tach-center">
+              <div id="hud-speed" class="speed-val">60</div>
+              <div class="speed-unit">km/h</div>
+            </div>
+          </div>
+
+          <div class="gear-col">
+            <div id="hud-gear" class="gear-val">D4</div>
+            <div id="hud-drive-mode" class="mode-tag" data-mode="NORMAL">NORMAL</div>
+            <div class="rpm-readout">RPM <span id="hud-rpm-text">1.9k</span></div>
+            <div class="boost-wrap">
+              <span>TURBO</span>
+              <div class="boost-bar"><div id="hud-boost-fill"></div></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Mobile / Touch On-Screen Driving Pad -->
+      <div id="touch-controls" class="touch-controls">
+        <div class="touch-left">
+          <button id="touch-left" class="touch-btn">◀</button>
+          <button id="touch-right" class="touch-btn">▶</button>
+        </div>
+        <div class="touch-right">
+          <button id="touch-brake" class="touch-btn brake-btn">BRAKE</button>
+          <button id="touch-gas" class="touch-btn gas-btn">ACCEL</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Shibuya Arrival Summary Overlay -->
+    <div id="finish-overlay" class="overlay-screen hidden">
+      <div class="finish-card">
+        <div class="launch-eyebrow">ROUTE COMPLETE</div>
+        <h2>3号渋谷線 到達</h2>
+        <p class="finish-sub">湾岸線 → 大井JCT → 山手トンネル → 大橋JCT螺旋ループ → 3号渋谷線 完走</p>
+        <div id="finish-stats" class="finish-stats"></div>
+        <div class="finish-actions">
+          <button id="btn-restart-wangan" class="btn-drive">湾岸線からもう一度走る</button>
+          <button id="btn-continue-free" class="pill">このまま周囲を見る</button>
+        </div>
+      </div>
+    </div>
+
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
