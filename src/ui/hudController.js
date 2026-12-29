@@ -197,8 +197,12 @@ export class HudController {
     if (this.elAggAlert) {
       const alertType = drivingStarted && traffic ? traffic.activeAlert : null;
       this.elAggAlert.classList.remove('alert-success', 'alert-retaliate');
-      if (alertType === 'retaliated') {
-        this.elAggAlert.textContent = '⚡ 報復成功！相手車両がハザード謝罪・左車線へ退避';
+      if (alertType === 'retaliated_fall') {
+        this.elAggAlert.textContent = '💥 報復成功！煽り車がハンドルミスで高架から転落！';
+        this.elAggAlert.classList.add('alert-success');
+        this.elAggAlert.classList.remove('hidden');
+      } else if (alertType === 'retaliated_tunnel') {
+        this.elAggAlert.textContent = '💥 報復成功！煽り車がトンネル内で蛇行して大破！';
         this.elAggAlert.classList.add('alert-success');
         this.elAggAlert.classList.remove('hidden');
       } else if (alertType === 'retaliating') {
@@ -216,6 +220,21 @@ export class HudController {
         this.elAggAlert.classList.remove('hidden');
       } else {
         this.elAggAlert.classList.add('hidden');
+      }
+    }
+
+    // Dynamic Vehicle Damage & Quick Repair button in toolbar
+    if (!this.elBtnRepair) this.elBtnRepair = document.getElementById('btn-repair');
+    if (this.elBtnRepair && physics.damage) {
+      const dmgPct = Math.round(physics.damage.total * 100);
+      if (dmgPct >= 3) {
+        const integrity = Math.max(0, 100 - dmgPct);
+        this.elBtnRepair.textContent = `🔧 修理 (${integrity}%)`;
+        this.elBtnRepair.classList.remove('hidden');
+        this.elBtnRepair.classList.toggle('dmg-severe', dmgPct >= 45);
+        this.elBtnRepair.classList.toggle('dmg-warn', dmgPct < 45);
+      } else {
+        this.elBtnRepair.classList.add('hidden');
       }
     }
 

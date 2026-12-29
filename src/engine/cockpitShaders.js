@@ -103,6 +103,7 @@ export function createWindshieldOpticalMaterial() {
       uGlareColor: { value: new THREE.Color(1.0, 0.82, 0.58) },
       uGlarePos: { value: new THREE.Vector2(0.5, 0.72) },
       uCockpitActive: { value: 0.0 },
+      uCrackIntensity: { value: 0.0 },
     },
     transparent: true,
     depthWrite: false,
@@ -125,6 +126,7 @@ export function createWindshieldOpticalMaterial() {
       uniform vec3 uGlareColor;
       uniform vec2 uGlarePos;
       uniform float uCockpitActive;
+      uniform float uCrackIntensity;
       varying vec2 vUv;
       varying vec3 vNormal;
       varying vec3 vViewDir;
@@ -145,11 +147,34 @@ export function createWindshieldOpticalMaterial() {
         // Faint warm reflection of dashboard upper leather near bottom of glass
         float dashRefl = smoothstep(0.32, 0.0, vUv.y) * (0.045 + 0.085 * uLampGlare);
 
-        vec3 glassTint = vec3(0.05, 0.08, 0.12);
-        vec3 col = glassTint + uGlareColor * (glare * 0.38) + vec3(0.16, 0.14, 0.13) * dashRefl;
+        // Speed-dependent laminated windshield spiderweb crack pattern!
+        float crackMask = 0.0;
+        if (uCrackIntensity > 0.02) {
+          vec2 c1 = vUv - vec2(0.34, 0.48);
+          float r1 = length(c1 * vec2(1.15, 1.0));
+          float ang1 = atan(c1.y, c1.x);
+          float radCracks = smoothstep(0.92, 0.99, abs(sin(ang1 * 13.0 + sin(r1 * 28.0) * 0.55)))
+                          * smoothstep(0.58 * uCrackIntensity + 0.06, 0.02, r1);
+          float ringCracks = smoothstep(0.93, 0.99, abs(sin(r1 * 48.0 + sin(ang1 * 7.0) * 0.6)))
+                           * smoothstep(0.42 * uCrackIntensity + 0.03, 0.02, r1);
+          float coreShatter = smoothstep(0.055 * uCrackIntensity + 0.015, 0.0, r1) * 0.75;
 
-        float cockpitAlpha = clamp(0.025 + fresnel * 0.06 + glare * 0.24 + dashRefl * 0.55, 0.02, 0.34);
-        float exteriorAlpha = clamp(0.16 + fresnel * 0.42, 0.14, 0.62);
+          // Secondary passenger-side crack at higher severity
+          vec2 c2 = vUv - vec2(0.72, 0.42);
+          float r2 = length(c2 * vec2(1.2, 1.0));
+          float ang2 = atan(c2.y, c2.x);
+          float rad2 = smoothstep(0.93, 0.99, abs(sin(ang2 * 11.0 + cos(r2 * 24.0) * 0.5)))
+                     * smoothstep(0.45 * max(0.0, uCrackIntensity - 0.3), 0.02, r2);
+          crackMask = clamp((radCracks + ringCracks * 0.85 + coreShatter + rad2) * uCrackIntensity, 0.0, 1.0);
+        }
+
+        vec3 glassTint = vec3(0.05, 0.08, 0.12);
+        vec3 crackCol = vec3(0.86, 0.92, 0.98) + uGlareColor * (0.35 + uLampGlare * 0.4);
+        vec3 col = glassTint + uGlareColor * (glare * 0.38) + vec3(0.16, 0.14, 0.13) * dashRefl;
+        col = mix(col, crackCol, crackMask * 0.88);
+
+        float cockpitAlpha = clamp(0.025 + fresnel * 0.06 + glare * 0.24 + dashRefl * 0.55 + crackMask * 0.68, 0.02, 0.82);
+        float exteriorAlpha = clamp(0.16 + fresnel * 0.42 + crackMask * 0.58, 0.14, 0.86);
         float alpha = mix(exteriorAlpha, cockpitAlpha, uCockpitActive);
 
         gl_FragColor = vec4(col, alpha);

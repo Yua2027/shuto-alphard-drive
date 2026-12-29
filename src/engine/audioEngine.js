@@ -327,23 +327,98 @@ export class ShutoAudioEngine {
   }
 
   /**
-   * Metallic guardrail or traffic bump thud.
+   * Metallic guardrail or traffic impact with speed-scaled metal crunch & glass shatter!
    */
   triggerImpact(intensity = 0.5) {
-    if (!this.initialized || this.muted) return;
+    this.triggerCrash(intensity, intensity > 0.55);
+  }
+
+  /**
+   * Layered automotive crash synthesis: sub-bass chassis thump + metal crunch burst + glass shatter.
+   */
+  triggerCrash(intensity = 0.7, withGlass = true) {
+    if (!this.initialized || this.muted || !this.ctx) return;
     const ctx = this.ctx;
     const now = ctx.currentTime;
+    const lvl = Math.min(1.3, Math.max(0.15, intensity));
+
+    // 1. Low chassis impact thump
     const osc = ctx.createOscillator();
     const g = ctx.createGain();
     osc.type = 'triangle';
-    osc.frequency.setValueAtTime(140, now);
-    osc.frequency.exponentialRampToValueAtTime(42, now + 0.16);
-    g.gain.setValueAtTime(0.32 * intensity, now);
-    g.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
+    osc.frequency.setValueAtTime(135 + lvl * 35, now);
+    osc.frequency.exponentialRampToValueAtTime(28, now + 0.18 + lvl * 0.14);
+    g.gain.setValueAtTime(0.36 * lvl, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.22 + lvl * 0.18);
     osc.connect(g).connect(this.dryBus);
     g.connect(this.wetBus);
     osc.start(now);
-    osc.stop(now + 0.2);
+    osc.stop(now + 0.42);
+
+    // 2. Bandpass metallic sheet-metal crumple burst
+    if (this.roadNoise?.buffer) {
+      const nSrc = ctx.createBufferSource();
+      nSrc.buffer = this.roadNoise.buffer;
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(620 + lvl * 420, now);
+      bp.frequency.exponentialRampToValueAtTime(190, now + 0.34);
+      bp.Q.value = 1.4;
+      const ng = ctx.createGain();
+      ng.gain.setValueAtTime(0.34 * lvl, now);
+      ng.gain.exponentialRampToValueAtTime(0.001, now + 0.26 + lvl * 0.22);
+      nSrc.connect(bp).connect(ng);
+      ng.connect(this.dryBus);
+      ng.connect(this.wetBus);
+      nSrc.start(now);
+      nSrc.stop(now + 0.52);
+
+      // 3. High-frequency glass shatter / debris scatter on heavy crashes
+      if (withGlass) {
+        const gSrc = ctx.createBufferSource();
+        gSrc.buffer = this.roadNoise.buffer;
+        const hp = ctx.createBiquadFilter();
+        hp.type = 'highpass';
+        hp.frequency.setValueAtTime(3400, now);
+        const gg = ctx.createGain();
+        gg.gain.setValueAtTime(0.001, now);
+        gg.gain.linearRampToValueAtTime(0.22 * lvl, now + 0.03);
+        gg.gain.exponentialRampToValueAtTime(0.001, now + 0.48);
+        gSrc.connect(hp).connect(gg);
+        gg.connect(this.dryBus);
+        gg.connect(this.wetBus);
+        gSrc.start(now);
+        gSrc.stop(now + 0.52);
+      }
+    }
+  }
+
+  /**
+   * High-pitched panic tire screech when a retaliated aggressor loses steering control!
+   */
+  triggerPanicScreech(duration = 0.85) {
+    if (!this.initialized || this.muted || !this.ctx) return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    for (const f0 of [1380, 1890]) {
+      const osc = ctx.createOscillator();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(f0, now);
+      osc.frequency.linearRampToValueAtTime(f0 * 0.78, now + duration);
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.value = f0;
+      bp.Q.value = 7.5;
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.001, now);
+      g.gain.linearRampToValueAtTime(0.085, now + 0.06);
+      g.gain.exponentialRampToValueAtTime(0.001, now + duration);
+      osc.connect(bp).connect(g);
+      g.connect(this.dryBus);
+      g.connect(this.wetBus);
+      osc.start(now);
+      osc.stop(now + duration + 0.04);
+    }
   }
 
   /**

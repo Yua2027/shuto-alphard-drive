@@ -148,52 +148,95 @@ export class TrafficManager {
         phaseTimer: 0,
         honkCooldown: 2.0,
         weavePhase: 0,
-        // Retaliation state (煽り返し・報復!)
+        passSide: 1,
+        // Retaliation & Crash Outcome state (煽り返し → 高架転落 / トンネル蛇行大破!)
         provoked: false,
-        panicLevel: 0, // 0 -> 1 triggers apology hazard surrender!
+        panicLevel: 0,
+        fallY: 0,
+        fallVy: 0,
+        fallLatVel: 0,
+        crashYaw: 0,
+        crashPitch: 0,
+        crashRoll: 0,
+        crashYawVel: 0,
+        crashPitchVel: 0,
+        crashRollVel: 0,
+        crashSide: 1,
+        wreckHits: 0,
+        launched: false,
+        crashSmokeTimer: 0,
       });
     };
 
     makeAggressor('aggressor_rear', 20, 0x090a0f);
     makeAggressor('aggressor_front', 165, 0x161820);
+    this.lastRetaliationOutcome = null; // 'fall' | 'tunnel'
   }
 
   /**
    * Evaluates whether the player (manually or via Auto-Drive Retaliation) is counter-tailgating,
    * flashing high-beams, honking, or brake-checking a provoked aggressor!
+   * When panicLevel hits 1.0, the aggressor makes a fatal steering mistake:
+   *   - On elevated viaducts -> loses control, smashes guardrail, and plummets off the expressway!
+   *   - Inside tunnels -> violently snakes wall-to-wall and ends in a smoking totaled wreck!
    */
-  _evaluateRetaliation(v, dt, playerPhysics, playerActions, timeSec) {
-    if (!v.provoked || v.phase === 'yielded') return false;
+  _evaluateRetaliation(v, dt, playerPhysics, playerActions, timeSec, audioEngine = null) {
+    if (!v.provoked || v.phase === 'crash_fall' || v.phase === 'crash_tunnel') return false;
 
     const aheadDist = v.s - playerPhysics.s; // >0 = target is AHEAD of Alphard
     const latDiff = Math.abs(v.lateral - playerPhysics.lateral);
 
-    // 1) Counter-tailgating from behind (5m - 30m behind aggressor in same lane!)
+    // 1) Counter-tailgating from behind (4.5m - 34m behind aggressor in same lane!)
     let pressure = 0;
-    if (aheadDist > 4.5 && aheadDist < 32.0 && latDiff < 2.6) {
-      if (aheadDist < 18.0) pressure += 0.28; // close counter-tailgating intimidation!
-      if (playerActions.flashing) pressure += 0.55; // high-beam パッシング!
-      if (playerActions.honking) pressure += 0.50; // horn blast!
-      if (playerPhysics.overboostActive) pressure += 0.35; // roaring up in Jet Overboost!
+    if (aheadDist > 4.5 && aheadDist < 34.0 && latDiff < 2.8) {
+      if (aheadDist < 19.0) pressure += 0.30; // close counter-tailgating intimidation!
+      if (playerActions.flashing) pressure += 0.58; // high-beam パッシング!
+      if (playerActions.honking) pressure += 0.52; // horn blast!
+      if (playerPhysics.overboostActive) pressure += 0.38; // roaring up in Jet Overboost!
     }
 
     // 2) Counter brake-check right in front of aggressor (-24m to -5m, player braking!)
-    if (aheadDist < -5.0 && aheadDist > -24.0 && latDiff < 2.4 && playerPhysics.brake > 0.35) {
-      pressure += 0.72;
+    if (aheadDist < -5.0 && aheadDist > -24.0 && latDiff < 2.5 && playerPhysics.brake > 0.35) {
+      pressure += 0.78;
     }
 
     if (pressure > 0.05) {
       v.panicLevel = Math.min(1.0, v.panicLevel + pressure * dt);
-      // Target nervously swerves/twitches slightly under your pressure!
-      v.weavePhase += dt * 4.5;
+      // Target nervously swerves/twitches under your pressure!
+      v.weavePhase += dt * 5.2;
       this.activeAlert = 'retaliating';
       this.retaliationProgress = Math.max(this.retaliationProgress, v.panicLevel);
 
       if (v.panicLevel >= 1.0) {
-        v.phase = 'yielded';
+        const f = this.spline.getFrameAt(v.s);
+        const inTunnel = f.tunnelFactor >= 0.35;
         v.phaseTimer = 0;
         v.provoked = false;
-        this.retaliatedToastTimer = 4.2;
+        v.fallY = 0;
+        v.fallVy = 0;
+        v.fallLatVel = 0;
+        v.crashYaw = 0;
+        v.crashPitch = 0;
+        v.crashRoll = 0;
+        v.crashYawVel = 0;
+        v.crashPitchVel = 0;
+        v.crashRollVel = 0;
+        v.wreckHits = 0;
+        v.launched = false;
+        v.crashSmokeTimer = 0;
+
+        if (inTunnel) {
+          v.phase = 'crash_tunnel';
+          v.crashSide = v.lateral >= 0 ? -1 : 1;
+          this.lastRetaliationOutcome = 'tunnel';
+          if (audioEngine) audioEngine.triggerPanicScreech(1.1);
+        } else {
+          v.phase = 'crash_fall';
+          v.crashSide = v.lateral >= 0 ? 1 : -1;
+          this.lastRetaliationOutcome = 'fall';
+          if (audioEngine) audioEngine.triggerPanicScreech(0.95);
+        }
+        this.retaliatedToastTimer = 5.2;
         return true;
       }
     } else {
@@ -207,52 +250,221 @@ export class TrafficManager {
     return false;
   }
 
-  _updateYieldedState(v, dt, playerPhysics, timeSec) {
-    const f = this.spline.getFrameAt(v.s);
-    const leftShoulder = -(f.halfWidth - 1.35);
-    // Swerve submissively to the far-left lane and slow down defeated!
-    v.lateral += (leftShoulder - v.lateral) * Math.min(1, dt * 3.8);
-    const slowSpd = Math.min(15.5, Math.max(10.0, playerPhysics.vLong * 0.45));
-    v.speed += (slowSpd - v.speed) * Math.min(1, dt * 4.0);
-    v.s += v.speed * dt;
-    if (v.s > this.spline.totalLength - 40) v.s = 30;
-
-    // Flash apology hazards (謝罪ハザード!) on rear tail lamps!
-    const hazardOn = Math.floor(timeSec / 0.32) % 2 === 0;
+  _resetAggressorAfterCrash(v, playerPhysics) {
+    v.panicLevel = 0;
+    v.provoked = false;
+    v.fallY = 0;
+    v.fallVy = 0;
+    v.fallLatVel = 0;
+    v.crashYaw = 0;
+    v.crashPitch = 0;
+    v.crashRoll = 0;
+    v.crashYawVel = 0;
+    v.crashPitchVel = 0;
+    v.crashRollVel = 0;
+    v.wreckHits = 0;
+    v.launched = false;
+    v.phaseTimer = 0;
+    if (v.mesh) v.mesh.scale.set(1, 1, 1);
     if (v.tlMat) {
-      v.tlMat.color.setHex(hazardOn ? 0xff9900 : 0x850505);
-      v.tlMat.emissive.setHex(hazardOn ? 0xff8800 : 0xff0a05);
-      v.tlMat.emissiveIntensity = hazardOn ? 14.0 : 2.5;
+      v.tlMat.color.setHex(0xd80505);
+      v.tlMat.emissive.setHex(0xff0a05);
+      v.tlMat.emissiveIntensity = 6.0;
     }
-    if (v.beamLight) {
-      v.beamLight.color.setHex(0xff8800);
-      v.beamLight.intensity = hazardOn ? 16.0 : 0.0;
-      v.beamLight.visible = hazardOn;
-    }
+    if (v.hlMat) v.hlMat.emissiveIntensity = 9.0;
+    if (v.beamLight) v.beamLight.visible = false;
 
-    v.phaseTimer += dt;
-    // After 10 seconds (once you've roared past victorious!), reset them cleanly for a future encounter!
-    if (v.phaseTimer > 10.0 || playerPhysics.s - v.s > 130) {
-      v.panicLevel = 0;
-      v.provoked = false;
-      if (v.tlMat) {
-        v.tlMat.color.setHex(0xd80505);
-        v.tlMat.emissive.setHex(0xff0a05);
-      }
-      if (v.role === 'aggressor_rear') {
-        v.s = Math.max(12, playerPhysics.s - 85);
-        v.phase = 'approach';
-      } else {
-        v.s = Math.min(this.spline.totalLength - 180, playerPhysics.s + 160);
-        v.phase = 'stalk';
-      }
-      v.phaseTimer = 0;
+    if (v.role === 'aggressor_rear') {
+      v.s = Math.max(12, playerPhysics.s - 95);
+      v.phase = 'approach';
+    } else {
+      v.s = Math.min(this.spline.totalLength - 180, playerPhysics.s + 175);
+      v.phase = 'stalk';
     }
   }
 
-  _updateRearAggressor(v, dt, playerPhysics, audioEngine, timeSec, playerActions) {
-    if (v.phase === 'yielded') {
-      this._updateYieldedState(v, dt, playerPhysics, timeSec);
+  /**
+   * Viaduct Outcome: Aggressor over-corrects steering, slams the guardrail in a shower of sparks,
+   * and tumbles OFF the elevated Shuto Expressway into Tokyo Bay / the city below!
+   */
+  _updateCrashFallState(v, dt, playerPhysics, audioEngine, timeSec, crashEffects) {
+    const f = this.spline.getFrameAt(v.s);
+    v.phaseTimer += dt;
+    v.crashSmokeTimer += dt;
+
+    const worldPos = f.position
+      .clone()
+      .addScaledVector(f.right, v.lateral)
+      .addScaledVector(f.up, v.fallY + 0.75);
+
+    if (!v.launched) {
+      // Stage 1: Panicked counter-steer whip toward the expressway edge!
+      if (v.phaseTimer < 0.28) {
+        // Initial twitch wrong way then violent snap-oversteer!
+        v.lateral -= v.crashSide * 4.2 * dt;
+        v.crashYaw = -v.crashSide * (v.phaseTimer / 0.28) * 0.36;
+        v.crashRoll = v.crashSide * 0.12;
+      } else {
+        const rush = 10.5 + (v.phaseTimer - 0.28) * 8.0;
+        v.lateral += v.crashSide * rush * dt;
+        v.crashYaw += (v.crashSide * 0.68 - v.crashYaw) * Math.min(1, dt * 8.0);
+        v.crashRoll = -v.crashSide * 0.22;
+      }
+      v.s += Math.max(14, v.speed) * dt;
+      if (v.s > this.spline.totalLength - 40) v.s = 30;
+
+      if (crashEffects && v.crashSmokeTimer > 0.07) {
+        v.crashSmokeTimer = 0;
+        crashEffects.spawnSmoke(worldPos, 'steam', null, 0.75);
+      }
+
+      // Hit guardrail -> SMASH & LAUNCH OVER THE EDGE!
+      if (Math.abs(v.lateral) >= f.halfWidth - 0.75 || v.phaseTimer > 0.92) {
+        v.launched = true;
+        v.fallY = 0.35;
+        v.fallVy = 5.6;
+        v.fallLatVel = v.crashSide * (9.5 + Math.random() * 2.5);
+        v.crashYawVel = v.crashSide * 3.9;
+        v.crashPitchVel = -3.1;
+        v.crashRollVel = -v.crashSide * 5.2;
+        if (v.mesh) v.mesh.scale.set(1.04, 0.92, 0.88);
+        if (audioEngine) audioEngine.triggerCrash(1.15, true);
+        if (crashEffects) {
+          crashEffects.spawnSparks(worldPos, 30, null, 1.55);
+          crashEffects.spawnSmoke(worldPos, 'fire', null, 1.15);
+          crashEffects.spawnSmoke(worldPos, 'dark', null, 1.35);
+        }
+      }
+    } else {
+      // Stage 2: Parabolic free-fall off the elevated Shuto Expressway!
+      v.fallVy -= 16.0 * dt;
+      v.fallY += v.fallVy * dt;
+      v.lateral += v.fallLatVel * dt;
+      v.speed *= Math.exp(-dt * 0.55);
+      v.s += Math.max(8, v.speed) * 0.68 * dt;
+      if (v.s > this.spline.totalLength - 40) v.s = 30;
+
+      v.crashYaw += v.crashYawVel * dt;
+      v.crashPitch += v.crashPitchVel * dt;
+      v.crashRoll += v.crashRollVel * dt;
+
+      if (crashEffects && v.crashSmokeTimer > 0.065 && v.fallY > -34) {
+        v.crashSmokeTimer = 0;
+        crashEffects.spawnSmoke(worldPos, Math.random() > 0.7 ? 'fire' : 'dark', null, 1.05);
+        if (v.fallY > -10) crashEffects.spawnSparks(worldPos, 4, null, 0.7);
+      }
+    }
+
+    // Wildly flashing brake & hazard lights during loss of control
+    const strobe = Math.floor(timeSec / 0.14) % 2 === 0;
+    if (v.tlMat) {
+      v.tlMat.color.setHex(strobe ? 0xff9900 : 0xff1010);
+      v.tlMat.emissive.setHex(strobe ? 0xff8800 : 0xff0a05);
+      v.tlMat.emissiveIntensity = strobe ? 18.0 : 5.0;
+    }
+    if (v.beamLight) {
+      v.beamLight.color.setHex(0xff7700);
+      v.beamLight.intensity = strobe && v.fallY > -15 ? 24.0 : 0.0;
+      v.beamLight.visible = strobe && v.fallY > -15;
+    }
+
+    if (v.fallY < -48.0 || v.phaseTimer > 6.8) {
+      this._resetAggressorAfterCrash(v, playerPhysics);
+    }
+  }
+
+  /**
+   * Tunnel Outcome: Aggressor snakes violently left-to-right inside Yamate Tunnel / Ohashi Spiral,
+   * ricocheting off the concrete walls in sparks & metal crunches until spinning out as a smoking totaled wreck!
+   */
+  _updateCrashTunnelState(v, dt, playerPhysics, audioEngine, timeSec, crashEffects) {
+    const f = this.spline.getFrameAt(v.s);
+    const maxWall = f.halfWidth - 1.15;
+    v.phaseTimer += dt;
+    v.crashSmokeTimer += dt;
+
+    const worldPos = f.position
+      .clone()
+      .addScaledVector(f.right, v.lateral)
+      .addScaledVector(f.up, 0.78);
+
+    if (v.phaseTimer < 2.25 && v.wreckHits < 4) {
+      // Stage 1: Out-of-control wall-to-wall pinball snaking inside the tunnel!
+      const latVel = (8.8 + v.wreckHits * 1.8) * v.crashSide;
+      v.lateral += latVel * dt;
+      v.crashYaw = Math.sin(v.phaseTimer * 11.5) * 0.68 + v.crashSide * 0.35;
+      v.crashRoll = -v.crashSide * 0.16;
+      v.speed = Math.max(8.0, v.speed * (1.0 - dt * 0.22));
+      v.s += v.speed * dt;
+      if (v.s > this.spline.totalLength - 40) v.s = 30;
+
+      if (Math.abs(v.lateral) >= maxWall) {
+        v.lateral = Math.sign(v.lateral) * maxWall;
+        v.crashSide = -Math.sign(v.lateral);
+        v.wreckHits++;
+        v.speed *= 0.68;
+
+        // Progressive structural crumple on every tunnel wall slam!
+        const crush = Math.min(0.28, v.wreckHits * 0.075);
+        if (v.mesh) v.mesh.scale.set(1.0 + crush * 0.32, 1.0 - crush * 0.48, 1.0 - crush * 0.85);
+        if (audioEngine) audioEngine.triggerCrash(0.95 + v.wreckHits * 0.1, true);
+        if (crashEffects) {
+          crashEffects.spawnSparks(worldPos, 24, null, 1.35);
+          crashEffects.spawnSmoke(worldPos, 'fire', null, 0.95);
+          crashEffects.spawnSmoke(worldPos, 'dark', null, 1.25);
+        }
+      } else if (crashEffects && v.crashSmokeTimer > 0.09) {
+        v.crashSmokeTimer = 0;
+        crashEffects.spawnSmoke(worldPos, v.wreckHits > 0 ? 'dark' : 'steam', null, 0.85);
+      }
+    } else {
+      // Stage 2: Totaled wreck (大破) spinning out & grinding to a smoking halt against tunnel edge!
+      const stopSide = v.lateral >= 0 ? 1 : -1;
+      const restLat = stopSide * (f.halfWidth - 1.25);
+      v.lateral += (restLat - v.lateral) * Math.min(1, dt * 3.0);
+      v.speed *= Math.exp(-dt * 2.8);
+      if (v.speed < 0.3) v.speed = 0;
+      v.s += v.speed * dt;
+      if (v.s > this.spline.totalLength - 40) v.s = 30;
+
+      const targetSpinYaw = stopSide * 1.95;
+      v.crashYaw += (targetSpinYaw - v.crashYaw) * Math.min(1, dt * 4.5);
+      v.crashRoll += (stopSide * 0.14 - v.crashRoll) * Math.min(1, dt * 5.0);
+      v.crashPitch += (-0.08 - v.crashPitch) * Math.min(1, dt * 5.0);
+
+      if (crashEffects && v.crashSmokeTimer > 0.11) {
+        v.crashSmokeTimer = 0;
+        crashEffects.spawnSmoke(worldPos, Math.random() > 0.68 ? 'fire' : 'dark', null, 1.25);
+        if (v.speed > 2.0) crashEffects.spawnSparks(worldPos, 6, null, 0.8);
+      }
+    }
+
+    // Flickering broken headlights & irregular hazard tail lamps
+    const hazardErratic = Math.sin(timeSec * 19.0) > 0.15;
+    if (v.hlMat) v.hlMat.emissiveIntensity = v.wreckHits >= 2 ? (Math.sin(timeSec * 41.0) > 0.55 ? 6.0 : 0.2) : 9.0;
+    if (v.tlMat) {
+      v.tlMat.color.setHex(hazardErratic ? 0xff8800 : 0x550808);
+      v.tlMat.emissive.setHex(hazardErratic ? 0xff6600 : 0x440404);
+      v.tlMat.emissiveIntensity = hazardErratic ? 12.0 : 1.2;
+    }
+    if (v.beamLight) {
+      v.beamLight.color.setHex(0xff5510);
+      v.beamLight.intensity = hazardErratic ? 22.0 : 6.0;
+      v.beamLight.visible = true;
+    }
+
+    if (v.phaseTimer > 9.5 || playerPhysics.s - v.s > 135) {
+      this._resetAggressorAfterCrash(v, playerPhysics);
+    }
+  }
+
+  _updateRearAggressor(v, dt, playerPhysics, audioEngine, timeSec, playerActions, crashEffects) {
+    if (v.phase === 'crash_fall') {
+      this._updateCrashFallState(v, dt, playerPhysics, audioEngine, timeSec, crashEffects);
+      return;
+    }
+    if (v.phase === 'crash_tunnel') {
+      this._updateCrashTunnelState(v, dt, playerPhysics, audioEngine, timeSec, crashEffects);
       return;
     }
 
@@ -306,7 +518,7 @@ export class TrafficManager {
       }
 
       // Check if player retaliates with a brake-check right now!
-      if (this._evaluateRetaliation(v, dt, playerPhysics, playerActions, timeSec)) return;
+      if (this._evaluateRetaliation(v, dt, playerPhysics, playerActions, timeSec, audioEngine)) return;
 
       // After ~7s of tailgating, aggressively pass the Alphard so player can chase & retaliate!
       if (v.phaseTimer > 7.0) {
@@ -322,7 +534,7 @@ export class TrafficManager {
       const cruiseCap = Math.min(48, Math.max(30, playerSpeed + (ahead < 28 ? 11 : -2)));
       v.speed += (cruiseCap - v.speed) * Math.min(1, dt * 3.0);
 
-      if (this._evaluateRetaliation(v, dt, playerPhysics, playerActions, timeSec)) return;
+      if (this._evaluateRetaliation(v, dt, playerPhysics, playerActions, timeSec, audioEngine)) return;
 
       if (v.phaseTimer > 14.0 && v.panicLevel < 0.1) {
         v.s = Math.max(12, playerPhysics.s - 85);
@@ -353,9 +565,13 @@ export class TrafficManager {
     }
   }
 
-  _updateFrontAggressor(v, dt, playerPhysics, audioEngine, timeSec, playerActions) {
-    if (v.phase === 'yielded') {
-      this._updateYieldedState(v, dt, playerPhysics, timeSec);
+  _updateFrontAggressor(v, dt, playerPhysics, audioEngine, timeSec, playerActions, crashEffects) {
+    if (v.phase === 'crash_fall') {
+      this._updateCrashFallState(v, dt, playerPhysics, audioEngine, timeSec, crashEffects);
+      return;
+    }
+    if (v.phase === 'crash_tunnel') {
+      this._updateCrashTunnelState(v, dt, playerPhysics, audioEngine, timeSec, crashEffects);
       return;
     }
 
@@ -413,7 +629,7 @@ export class TrafficManager {
         v.speed += (playerSpeed + 1.5 - v.speed) * Math.min(1, dt * 3.0);
       }
 
-      if (this._evaluateRetaliation(v, dt, playerPhysics, playerActions, timeSec)) return;
+      if (this._evaluateRetaliation(v, dt, playerPhysics, playerActions, timeSec, audioEngine)) return;
 
       if (v.phaseTimer > 5.2 || aheadDist < -10) {
         v.phase = 'flee';
@@ -423,7 +639,7 @@ export class TrafficManager {
       // Runs ahead at catchable speed (~130-165 km/h) so player can chase & retaliate!
       const fleeSpd = Math.min(46, Math.max(30, playerSpeed + (aheadDist < 32 ? 8 : -2)));
       v.speed += (fleeSpd - v.speed) * Math.min(1, dt * 2.5);
-      if (this._evaluateRetaliation(v, dt, playerPhysics, playerActions, timeSec)) return;
+      if (this._evaluateRetaliation(v, dt, playerPhysics, playerActions, timeSec, audioEngine)) return;
 
       if (v.phaseTimer > 14.0 && v.panicLevel < 0.1) {
         v.phase = 'stalk';
@@ -453,8 +669,17 @@ export class TrafficManager {
     }
   }
 
-  update(dt, playerPhysics, audioEngine, timeSec = 0, playerActions = { flashing: false, honking: false }) {
+  update(
+    dt,
+    playerPhysics,
+    audioEngine,
+    timeSec = 0,
+    playerActions = { flashing: false, honking: false },
+    crashEffects = null
+  ) {
     const rotMat = new THREE.Matrix4();
+    const crashQuat = new THREE.Quaternion();
+    const crashEuler = new THREE.Euler(0, 0, 0, 'YXZ');
 
     this.tailgateFlashIntensity = 0;
     this.frontBrakeGlowIntensity = 0;
@@ -512,15 +737,24 @@ export class TrafficManager {
     for (let i = 0; i < this.vehicles.length; i++) {
       const v = this.vehicles[i];
       if (v.role === 'aggressor_rear') {
-        this._updateRearAggressor(v, dt, playerPhysics, audioEngine, timeSec, playerActions);
+        this._updateRearAggressor(v, dt, playerPhysics, audioEngine, timeSec, playerActions, crashEffects);
       } else if (v.role === 'aggressor_front') {
-        this._updateFrontAggressor(v, dt, playerPhysics, audioEngine, timeSec, playerActions);
+        this._updateFrontAggressor(v, dt, playerPhysics, audioEngine, timeSec, playerActions, crashEffects);
       }
 
       const nf = this.spline.getFrameAt(v.s);
       v.mesh.position.copy(nf.position).addScaledVector(nf.right, v.lateral);
+      if (v.fallY) {
+        v.mesh.position.addScaledVector(nf.up, v.fallY);
+      }
       rotMat.makeBasis(nf.right, nf.up, nf.tangent.clone().negate());
       v.mesh.quaternion.setFromRotationMatrix(rotMat);
+
+      if (v.phase === 'crash_fall' || v.phase === 'crash_tunnel') {
+        crashEuler.set(v.crashPitch || 0, v.crashYaw || 0, v.crashRoll || 0, 'YXZ');
+        crashQuat.setFromEuler(crashEuler);
+        v.mesh.quaternion.multiply(crashQuat);
+      }
 
       v.wheelSpin += (v.speed / 0.36) * dt;
       for (let w = 0; w < v.wheels.length; w++) {
@@ -531,14 +765,14 @@ export class TrafficManager {
       const dsPlayer = Math.abs(v.s - playerPhysics.s);
       const dlPlayer = Math.abs(v.lateral - playerPhysics.lateral);
       const relSpeed = Math.abs(playerPhysics.vLong - v.speed);
-      if (dsPlayer < 4.5 && dlPlayer < 4.8 && relSpeed > 6.5 && v.whooshCooldown <= 0) {
+      if (dsPlayer < 4.5 && dlPlayer < 4.8 && relSpeed > 6.5 && v.whooshCooldown <= 0 && (v.fallY || 0) > -2.0) {
         v.whooshCooldown = 2.4;
         if (audioEngine) audioEngine.triggerPassingWhoosh(relSpeed, nf.tunnelFactor);
       }
     }
 
     if (this.retaliatedToastTimer > 0) {
-      this.activeAlert = 'retaliated';
+      this.activeAlert = this.lastRetaliationOutcome === 'tunnel' ? 'retaliated_tunnel' : 'retaliated_fall';
     }
   }
 }

@@ -144,6 +144,23 @@ export class AlphardPhysics {
     this.lastJointIndexRear = 0;
     this.speedKmh = 0;
 
+    // Speed-proportional physical & structural crash damage (0 = showroom, 1 = heavily wrecked)
+    this.damage = {
+      front: 0,
+      rear: 0,
+      left: 0,
+      right: 0,
+      windshield: 0,
+      engine: 0,
+      wheelBendL: 0,
+      wheelBendR: 0,
+      alignmentPull: 0,
+      total: 0,
+    };
+    this.impactQueue = [];
+    this.impactCooldown = 0;
+    this.repairFlag = false;
+
     // Lights & driver signals
     this.headlightsOn = true;
     this.highBeam = false;
@@ -152,6 +169,81 @@ export class AlphardPhysics {
     this.reverseLightOn = false;
 
     this.resetAt(60, 0.0);
+  }
+
+  repairDamage() {
+    this.damage.front = 0;
+    this.damage.rear = 0;
+    this.damage.left = 0;
+    this.damage.right = 0;
+    this.damage.windshield = 0;
+    this.damage.engine = 0;
+    this.damage.wheelBendL = 0;
+    this.damage.wheelBendR = 0;
+    this.damage.alignmentPull = 0;
+    this.damage.total = 0;
+    this.impactQueue.length = 0;
+    this.repairFlag = true;
+  }
+
+  _applyImpactDamage(zone, impactMs, worldPoint) {
+    if (impactMs < 2.4) return;
+    // Real kinetic energy scaling: low-speed taps scuff, medium dents, 150-320 km/h smashes heavily!
+    const norm = Math.min(1.0, (impactMs - 2.2) / 34.0);
+    const sev = Math.min(0.88, 0.06 + norm * norm * 0.92 + norm * 0.25);
+
+    if (zone === 'front') {
+      this.damage.front = Math.min(1.0, this.damage.front + sev);
+      this.damage.engine = Math.min(1.0, this.damage.engine + sev * 0.85);
+      if (impactMs > 11.0) {
+        this.damage.windshield = Math.min(1.0, this.damage.windshield + sev * 0.92);
+      }
+      if (impactMs > 16.0) {
+        this.damage.wheelBendL = Math.min(1.0, this.damage.wheelBendL + sev * 0.45);
+        this.damage.wheelBendR = Math.min(1.0, this.damage.wheelBendR + sev * 0.45);
+      }
+    } else if (zone === 'rear') {
+      this.damage.rear = Math.min(1.0, this.damage.rear + sev);
+    } else if (zone === 'left') {
+      this.damage.left = Math.min(1.0, this.damage.left + sev);
+      this.damage.front = Math.min(1.0, this.damage.front + sev * 0.32);
+      this.damage.wheelBendL = Math.min(1.0, this.damage.wheelBendL + sev * 0.72);
+      this.damage.alignmentPull = THREE.MathUtils.clamp(this.damage.alignmentPull + sev * 0.045, -0.09, 0.09);
+      if (impactMs > 15.0) {
+        this.damage.windshield = Math.min(1.0, this.damage.windshield + sev * 0.42);
+      }
+    } else if (zone === 'right') {
+      this.damage.right = Math.min(1.0, this.damage.right + sev);
+      this.damage.front = Math.min(1.0, this.damage.front + sev * 0.32);
+      this.damage.wheelBendR = Math.min(1.0, this.damage.wheelBendR + sev * 0.72);
+      this.damage.alignmentPull = THREE.MathUtils.clamp(this.damage.alignmentPull - sev * 0.045, -0.09, 0.09);
+      if (impactMs > 15.0) {
+        this.damage.windshield = Math.min(1.0, this.damage.windshield + sev * 0.42);
+      }
+    }
+
+    this.damage.total = Math.min(
+      1.0,
+      this.damage.front * 0.42 +
+        this.damage.rear * 0.16 +
+        this.damage.left * 0.24 +
+        this.damage.right * 0.24 +
+        this.damage.engine * 0.18
+    );
+
+    // Physical suspension shock impulse proportional to crash energy!
+    const shock = Math.min(1.2, impactMs / 24.0);
+    this.bodyHeaveVel += (0.45 + shock * 0.9) * (Math.random() > 0.5 ? 1 : -1);
+    this.bodyPitchVel += (zone === 'front' ? -1.4 : zone === 'rear' ? 1.1 : -0.45) * shock;
+    this.bodyRollVel += (zone === 'left' ? 1.5 : zone === 'right' ? -1.5 : (Math.random() - 0.5) * 0.9) * shock;
+
+    this.impactQueue.push({
+      zone,
+      severity: sev,
+      impactMs,
+      speedKmh: Math.round(impactMs * 3.6),
+      worldPoint: worldPoint ? worldPoint.clone() : this.position.clone(),
+    });
   }
 
   resetAt(startS, lateralOffset = 0.0) {
@@ -177,6 +269,7 @@ export class AlphardPhysics {
     this.steerAngle = 0;
     this.lastJointIndexFront = Math.floor(this.s / 32);
     this.lastJointIndexRear = Math.floor((this.s - 3.0) / 32);
+    this.repairDamage();
   }
 
   shiftUp() {
@@ -329,8 +422,9 @@ export class AlphardPhysics {
     const boostRate = boostTarget > this.boost ? 5.5 : 5.0;
     this.boost += (boostTarget - this.boost) * Math.min(1, dt * boostRate);
 
-    // 4. Longitudinal Drive & Airplane-Takeoff Thrust Forces
-    const throttleScale = this.driveMode === 'ECO' ? 0.78 : this.driveMode === 'SPORT' ? 1.25 : 1.05;
+    // 4. Longitudinal Drive & Airplane-Takeoff Thrust Forces (degraded realistically when engine is heavily damaged!)
+    const engineHealth = Math.max(0.58, 1.0 - this.damage.engine * 0.42);
+    const throttleScale = (this.driveMode === 'ECO' ? 0.78 : this.driveMode === 'SPORT' ? 1.25 : 1.05) * engineHealth;
     const effectiveThrottle = this.shiftTimer > 0 ? this.throttle * 0.65 : this.throttle * throttleScale;
     const engTorque = engineTorqueCurve(this.rpm, this.boost, this.overboostActive) * effectiveThrottle;
 
@@ -341,13 +435,13 @@ export class AlphardPhysics {
       driveForce = (netEngineTorque * activeRatio * SPEC.finalDrive * SPEC.drivetrainEff) / SPEC.wheelRadius;
       // Add direct airplane-takeoff e-motor + jet overboost thrust when accelerating hard!
       if (this.gear >= 1 && this.throttle > 0.4) {
-        const jetBonus = this.overboostActive ? 19500 : (this.driveMode === 'SPORT' ? 9200 : 5400);
+        const jetBonus = (this.overboostActive ? 19500 : (this.driveMode === 'SPORT' ? 9200 : 5400)) * engineHealth;
         driveForce += jetBonus * this.throttle;
       }
     }
 
-    // 320 km/h (88.9 m/s) top speed capability!
-    const vmax = this.driveMode === 'ECO' ? 69.5 : 88.95; // 320.2 km/h!
+    // 320 km/h (88.9 m/s) top speed capability (reduced if radiator/engine badly smashed)!
+    const vmax = (this.driveMode === 'ECO' ? 69.5 : 88.95) * Math.max(0.68, 1.0 - this.damage.engine * 0.32);
     if (this.vLong > vmax && driveForce > 0) {
       driveForce *= Math.max(0, 1.0 - (this.vLong - vmax) / 2.2);
     }
@@ -371,11 +465,12 @@ export class AlphardPhysics {
     this.wheelLoads.rl = Math.max(400, fzR * 0.5 + latTransfer * 0.44);
     this.wheelLoads.rr = Math.max(400, fzR * 0.5 - latTransfer * 0.44);
 
-    // 6. Pacejka Lateral Tire Forces (High-grip performance tires for 320 km/h stability)
+    // 6. Pacejka Lateral Tire Forces (High-grip performance tires + realistic bent-alignment pull!)
     const vxSafe = Math.max(2.2, Math.abs(this.vLong));
     const signV = this.vLong >= 0 ? 1 : -1;
+    const effSteer = this.steerAngle + this.damage.alignmentPull * Math.min(1, speedAbs / 25.0);
 
-    const alphaF = Math.atan2(this.vLat - this.yawRate * SPEC.frontAxle, vxSafe) * signV + this.steerAngle;
+    const alphaF = Math.atan2(this.vLat - this.yawRate * SPEC.frontAxle, vxSafe) * signV + effSteer;
     const alphaR = Math.atan2(this.vLat + this.yawRate * SPEC.rearAxle, vxSafe) * signV;
 
     let FyF = -pacejka(alphaF, this.wheelLoads.fl + this.wheelLoads.fr, 1.20);
@@ -485,34 +580,48 @@ export class AlphardPhysics {
     const carHalfW = 0.96;
     const maxLat = this.roadFrame.halfWidth - carHalfW;
     this.wallScrape = Math.max(0, this.wallScrape - dt * 5.0);
+    this.impactCooldown = Math.max(0, this.impactCooldown - dt);
 
     if (Math.abs(this.lateral) > maxLat) {
       const side = Math.sign(this.lateral);
       const penetration = Math.abs(this.lateral) - maxLat;
       this.lateral = side * maxLat;
 
-      // Push car back inside barrier & apply realistic glancing rebound + wall friction!
+      // Push car back inside barrier & compute true normal + glancing impact velocity!
       const roadHeading = Math.atan2(-this.roadFrame.tangent.x, -this.roadFrame.tangent.z);
       let headingDiff = this.yaw - roadHeading;
       while (headingDiff > Math.PI) headingDiff -= Math.PI * 2;
       while (headingDiff < -Math.PI) headingDiff += Math.PI * 2;
 
-      const impactSpeed = Math.abs(this.vLong * Math.sin(headingDiff) + this.vLat * Math.cos(headingDiff));
-      if (impactSpeed > 1.8) {
-        this.wallImpactEvent = Math.max(this.wallImpactEvent, Math.min(1, impactSpeed / 14));
+      const normalSpeed = Math.abs(this.vLong * Math.sin(headingDiff) + this.vLat * Math.cos(headingDiff));
+      const effectiveImpact = Math.max(normalSpeed, speedAbs * Math.min(0.45, Math.abs(headingDiff) * 0.95));
+      if (effectiveImpact > 2.0) {
+        this.wallImpactEvent = Math.max(this.wallImpactEvent, Math.min(1, effectiveImpact / 16));
       }
-      this.wallScrape = Math.min(1, Math.max(this.wallScrape, speedAbs / 25));
+      this.wallScrape = Math.min(1, Math.max(this.wallScrape, speedAbs / 24));
 
-      // Gently align yaw toward guardrail tangent & damp speed slightly
-      this.yaw -= headingDiff * Math.min(0.65, dt * 12 + penetration * 0.4);
-      this.yawRate *= 0.4;
-      this.vLat = -side * Math.min(2.0, impactSpeed * 0.25);
-      this.vLong *= Math.max(0.82, 1.0 - dt * 0.9);
+      if (this.impactCooldown <= 0 && (effectiveImpact > 2.8 || (speedAbs > 24 && penetration > 0.04))) {
+        this.impactCooldown = 0.24;
+        const contactPt = this.roadFrame.position
+          .clone()
+          .addScaledVector(this.roadFrame.right, side * this.roadFrame.halfWidth)
+          .addScaledVector(this.roadFrame.up, 0.72);
+        const zone = Math.abs(headingDiff) > 0.42 ? 'front' : side > 0 ? 'right' : 'left';
+        this._applyImpactDamage(zone, Math.max(effectiveImpact, speedAbs * 0.22), contactPt);
+      }
+
+      // Realistic speed-dependent barrier rebound & friction energy loss
+      const crashBrake = Math.min(0.45, effectiveImpact / 75.0);
+      this.yaw -= headingDiff * Math.min(0.68, dt * 12 + penetration * 0.42);
+      this.yawRate = this.yawRate * 0.35 - side * Math.min(1.6, effectiveImpact * 0.055);
+      this.vLat = -side * Math.min(4.2, effectiveImpact * 0.32);
+      this.vLong *= Math.max(0.55, 1.0 - crashBrake - dt * 0.95);
     }
 
-    // Simple elastic/glancing collision with AI traffic vehicles
+    // Realistic momentum-transfer collision with AI traffic vehicles (skips fallen viaduct cars!)
     for (let i = 0; i < trafficVehicles.length; i++) {
       const tv = trafficVehicles[i];
+      if (tv.phase === 'crash_fall' && (tv.fallY || 0) < -1.2) continue;
       const ds = Math.abs(tv.s - this.s);
       if (ds < 5.6) {
         const dl = this.lateral - tv.lateral;
@@ -521,18 +630,42 @@ export class AlphardPhysics {
         if (ds < minLen && Math.abs(dl) < minWid) {
           const overlapS = minLen - ds;
           const overlapL = minWid - Math.abs(dl);
-          this.wallImpactEvent = Math.max(this.wallImpactEvent, Math.min(1, Math.abs(this.vLong - tv.speed) / 15 + 0.2));
+          const relSpeed = Math.abs(this.vLong - tv.speed);
+          this.wallImpactEvent = Math.max(this.wallImpactEvent, Math.min(1, relSpeed / 16 + 0.22));
+
+          const contactPt = this.roadFrame.position
+            .clone()
+            .addScaledVector(this.roadFrame.right, (this.lateral + tv.lateral) * 0.5)
+            .addScaledVector(this.roadFrame.up, 0.78);
+
           if (overlapS < overlapL) {
-            // Rear-end or front bump
-            const pushDir = this.s < tv.s ? -1 : 1;
-            this.s += pushDir * overlapS * 0.65;
-            this.vLong = tv.speed * 0.85 + pushDir * 2.0;
+            // Front-end or rear-end crash!
+            const hitFront = this.s < tv.s;
+            const pushDir = hitFront ? -1 : 1;
+            this.s += pushDir * overlapS * 0.72;
+            const crashMs = Math.max(relSpeed, 3.0);
+            // Realistic inelastic momentum transfer (Alphard is 2.24t; traffic sedan ~1.5t)
+            const combinedV = (this.vLong * 0.56 + tv.speed * 0.44);
+            this.vLong = hitFront ? Math.min(this.vLong, combinedV - Math.min(4.5, relSpeed * 0.12)) : Math.max(this.vLong, combinedV + 2.5);
+            this.yawRate += (dl >= 0 ? -1 : 1) * Math.min(2.2, crashMs * 0.045);
+
+            if (this.impactCooldown <= 0) {
+              this.impactCooldown = 0.28;
+              this._applyImpactDamage(hitFront ? 'front' : 'rear', crashMs, contactPt);
+            }
           } else {
-            // Side rub
+            // High-speed side swipe / T-bone rub!
             const pushL = dl >= 0 ? 1 : -1;
-            this.lateral = THREE.MathUtils.clamp(this.lateral + pushL * overlapL * 0.7, -maxLat, maxLat);
-            this.vLat += pushL * 1.8;
-            this.wallScrape = Math.max(this.wallScrape, 0.7);
+            this.lateral = THREE.MathUtils.clamp(this.lateral + pushL * overlapL * 0.78, -maxLat, maxLat);
+            const sideMs = Math.max(Math.abs(this.vLat) + 3.2, relSpeed * 0.55);
+            this.vLat += pushL * Math.min(5.0, 2.0 + sideMs * 0.16);
+            this.yawRate += pushL * Math.min(1.4, sideMs * 0.04);
+            this.wallScrape = Math.max(this.wallScrape, 0.8);
+
+            if (this.impactCooldown <= 0) {
+              this.impactCooldown = 0.28;
+              this._applyImpactDamage(pushL > 0 ? 'left' : 'right', sideMs, contactPt);
+            }
           }
         }
       }

@@ -157,6 +157,29 @@ export class AlphardRig {
       if (!obj.isMesh || !obj.material) return;
       const mn = obj.material.name || '';
 
+      // Snapshot original vertices of exterior body panels for real speed-based crash crumple!
+      const isInteriorOrWheel =
+        obj.name.startsWith('Wheel') ||
+        obj.name.startsWith('Mirror_Glass') ||
+        obj.name === 'Inner_Mirror_Glass' ||
+        obj.name === 'Windshield_Glass' ||
+        obj.name.includes('Steering') ||
+        obj.name.includes('Dash') ||
+        obj.name.includes('Navi') ||
+        obj.name.includes('Cluster') ||
+        obj.name.includes('Seat') ||
+        obj.name.includes('Console');
+      if (!isInteriorOrWheel && obj.geometry && obj.geometry.attributes?.position) {
+        if (!this.deformMeshes) this.deformMeshes = [];
+        // Ensure unique geometry instance before mutating vertices
+        obj.geometry = obj.geometry.clone();
+        const posAttr = obj.geometry.attributes.position;
+        this.deformMeshes.push({
+          mesh: obj,
+          orig: new Float32Array(posAttr.array),
+        });
+      }
+
       // Apply procedural bokeh mirror shader to side mirrors & inner rearview mirror!
       if (
         obj.name === 'Mirror_Glass_L' ||
@@ -204,6 +227,9 @@ export class AlphardRig {
         this.mats.reverse = obj.material;
       }
     });
+
+    this._lastDamageHash = -1;
+    this._smokeTimer = 0;
   }
 
   _setupRealLights() {
@@ -250,12 +276,115 @@ export class AlphardRig {
     }
   }
 
+  _applyVisualDeformation(dmg) {
+    if (!this.deformMeshes || this.deformMeshes.length === 0) return;
+
+    const hash =
+      Math.round(dmg.front * 100) +
+      Math.round(dmg.rear * 100) * 101 +
+      Math.round(dmg.left * 100) * 10201 +
+      Math.round(dmg.right * 100) * 1030301;
+    if (hash === this._lastDamageHash) return;
+    this._lastDamageHash = hash;
+
+    const fD = dmg.front;
+    const rD = dmg.rear;
+    const lD = dmg.left;
+    const riD = dmg.right;
+    const anyDmg = fD > 0.005 || rD > 0.005 || lD > 0.005 || riD > 0.005;
+
+    for (let m = 0; m < this.deformMeshes.length; m++) {
+      const { mesh, orig } = this.deformMeshes[m];
+      const posAttr = mesh.geometry.attributes.position;
+      const arr = posAttr.array;
+
+      if (!anyDmg) {
+        arr.set(orig);
+        posAttr.needsUpdate = true;
+        mesh.geometry.computeVertexNormals();
+        continue;
+      }
+
+      for (let i = 0; i < orig.length; i += 3) {
+        let x = orig[i];
+        let y = orig[i + 1];
+        let z = orig[i + 2];
+
+        // Keep driver head-space inside cabin unobstructed in Cockpit POV
+        const inCabinCore = Math.abs(x) < 0.68 && z > -0.85 && z < 0.85 && y > 1.05;
+        if (!inCabinCore) {
+          const wrinkle = Math.sin(x * 11.7 + y * 15.3 + z * 9.1);
+          const wrinkle2 = Math.cos(x * 17.1 - z * 13.4);
+
+          // Front nose crush + realistic upward hood buckle!
+          if (fD > 0.01 && z < -1.15) {
+            const fWeight = Math.min(1.0, (-1.15 - z) / 1.35);
+            const crushZ = fD * fWeight * fWeight * (0.48 + 0.14 * wrinkle);
+            z += crushZ;
+            if (y > 0.65 && y < 1.38) {
+              // Hood buckles upward in the middle & crumples unevenly!
+              const hoodCenter = Math.max(0, 1.0 - Math.abs(x) * 1.05);
+              y += fD * fWeight * (0.14 * hoodCenter + 0.055 * wrinkle2);
+            }
+            x += fD * fWeight * 0.06 * wrinkle2;
+          }
+
+          // Rear tailgate / bumper cave-in
+          if (rD > 0.01 && z > 1.35) {
+            const rWeight = Math.min(1.0, (z - 1.35) / 1.2);
+            z -= rD * rWeight * rWeight * (0.42 + 0.12 * wrinkle);
+            y += rD * rWeight * 0.04 * wrinkle2;
+          }
+
+          // Left side panel dent & cave-in (-X)
+          if (lD > 0.01 && x < -0.58) {
+            const lWeight = Math.min(1.0, (-0.58 - x) / 0.42);
+            x += lD * lWeight * (0.24 + 0.075 * wrinkle);
+            y += lD * lWeight * 0.035 * wrinkle2;
+          }
+
+          // Right side panel dent & cave-in (+X)
+          if (riD > 0.01 && x > 0.58) {
+            const riWeight = Math.min(1.0, (x - 0.58) / 0.42);
+            x -= riD * riWeight * (0.24 + 0.075 * wrinkle);
+            y += riD * riWeight * 0.035 * wrinkle2;
+          }
+        }
+
+        arr[i] = x;
+        arr[i + 1] = y;
+        arr[i + 2] = z;
+      }
+
+      posAttr.needsUpdate = true;
+      mesh.geometry.computeVertexNormals();
+    }
+  }
+
   /**
-   * Synchronizes the 3D Blender Alphard rig, bokeh mirrors, windshield glare,
-   * and dynamic in-cabin streetlamp/tunnel/brake light sweeps with 120Hz physics!
+   * Synchronizes the 3D Blender Alphard rig, real-time crash deformation, bokeh mirrors,
+   * windshield glare/cracks, and dynamic in-cabin streetlamp/tunnel/brake light sweeps with 120Hz physics!
    */
-  update(physics, timeSec, lightingPresetId, isCockpit = false, trafficVehicles = [], tailgateFlash = 0, frontBrakeGlow = 0) {
+  update(
+    physics,
+    timeSec,
+    lightingPresetId,
+    isCockpit = false,
+    trafficVehicles = [],
+    tailgateFlash = 0,
+    frontBrakeGlow = 0,
+    crashEffects = null,
+    dt = 0.016
+  ) {
     const f = physics.roadFrame;
+    const dmg = physics.damage;
+
+    // 0. Real-time 3D vertex crumple deformation & repair restore
+    if (physics.repairFlag) {
+      this._lastDamageHash = -1;
+      physics.repairFlag = false;
+    }
+    this._applyVisualDeformation(dmg);
 
     // 1. Align root with 3D road deck surface normal + vehicle world yaw
     const fwdWorld = new THREE.Vector3(-Math.sin(physics.yaw), 0, -Math.cos(physics.yaw));
@@ -267,14 +396,16 @@ export class AlphardRig {
     this.root.position.copy(physics.position);
     this.root.quaternion.setFromRotationMatrix(basis);
 
-    // 2. Apply real 2nd-order suspension roll, pitch (dive/squat), & heave to Body_Chassis
+    // 2. Apply real 2nd-order suspension roll, pitch (dive/squat), heave, & slight damaged frame sag
     if (this.chassis) {
-      this.chassis.position.y = physics.bodyHeave;
-      this.chassis.rotation.x = physics.bodyPitch;
-      this.chassis.rotation.z = -physics.bodyRoll;
+      const dmgSagY = -dmg.front * 0.045;
+      const dmgTiltZ = (dmg.left - dmg.right) * 0.042;
+      this.chassis.position.y = physics.bodyHeave + dmgSagY;
+      this.chassis.rotation.x = physics.bodyPitch - dmg.front * 0.028;
+      this.chassis.rotation.z = -physics.bodyRoll + dmgTiltZ;
     }
 
-    // 3. Independent 4-wheel steering, rolling spin, and bump jounce
+    // 3. Independent 4-wheel steering, rolling spin, bump jounce, & bent-axle camber/wobble when crashed!
     const jounceMap = {
       FL: physics.wheelJounce.fl,
       FR: physics.wheelJounce.fr,
@@ -286,8 +417,14 @@ export class AlphardRig {
       const wheel = this.wheels[code];
       if (hub) {
         hub.position.y = (this.baseHubY[code] || 0.365) + jounceMap[code];
-        if (code === 'FL' || code === 'FR') {
-          hub.rotation.y = physics.steerAngle;
+        if (code === 'FL') {
+          const bendL = dmg.wheelBendL;
+          hub.rotation.y = physics.steerAngle + bendL * 0.14 * Math.sin(physics.wheelSpin * 0.9);
+          hub.rotation.z = -bendL * 0.24;
+        } else if (code === 'FR') {
+          const bendR = dmg.wheelBendR;
+          hub.rotation.y = physics.steerAngle + bendR * 0.14 * Math.sin(physics.wheelSpin * 0.9 + 1.2);
+          hub.rotation.z = bendR * 0.24;
         }
       }
       if (wheel) {
@@ -300,33 +437,54 @@ export class AlphardRig {
       this.steeringWheel.rotation.set(0.32, 0, physics.steeringWheelAngle);
     }
 
-    // 5. Dynamic Automotive LED Lighting
+    // 5. Dynamic Automotive LED Lighting (with realistic damage flicker / broken headlight knockout!)
     const autoLights = physics.headlightsOn || f.tunnelFactor > 0.25 || lightingPresetId !== 'day';
     const hlIntensity = autoLights ? (physics.highBeam ? 135 : 86) : 0;
     const isDayOutside = lightingPresetId === 'day' && f.tunnelFactor < 0.25;
 
-    for (const spot of this.headlightSpots) {
-      spot.intensity = isDayOutside && !physics.highBeam ? hlIntensity * 0.22 : hlIntensity;
-      spot.distance = physics.highBeam ? 150 : 105;
+    const flickerL = dmg.front > 0.72 ? 0.0 : dmg.front > 0.32 ? (Math.sin(timeSec * 39.0) > -0.25 ? 0.7 : 0.08) : 1.0;
+    const flickerR = dmg.front > 0.85 || dmg.right > 0.7 ? 0.0 : dmg.front > 0.45 ? (Math.sin(timeSec * 53.0 + 1.7) > 0.0 ? 0.65 : 0.05) : 1.0;
+
+    if (this.headlightSpots.length >= 2) {
+      const baseSpot = isDayOutside && !physics.highBeam ? hlIntensity * 0.22 : hlIntensity;
+      this.headlightSpots[0].intensity = baseSpot * flickerL;
+      this.headlightSpots[1].intensity = baseSpot * flickerR;
+      this.headlightSpots[0].distance = physics.highBeam ? 150 : 105;
+      this.headlightSpots[1].distance = physics.highBeam ? 150 : 105;
     }
 
+    const avgHlHealth = (flickerL + flickerR) * 0.5;
     if (this.mats.headlight) {
-      this.mats.headlight.emissiveIntensity = autoLights ? (physics.highBeam ? 7.5 : 5.2) : 0.3;
+      this.mats.headlight.emissiveIntensity = autoLights ? (physics.highBeam ? 7.5 : 5.2) * avgHlHealth : 0.3;
     }
     if (this.mats.drl) {
-      this.mats.drl.emissiveIntensity = 3.2;
+      this.mats.drl.emissiveIntensity = 3.2 * Math.max(0.15, avgHlHealth);
     }
+    const rearHealth = dmg.rear > 0.75 ? 0.25 : 1.0;
     if (this.mats.tail) {
-      this.mats.tail.emissiveIntensity = autoLights ? 2.1 : 0.5;
+      this.mats.tail.emissiveIntensity = (autoLights ? 2.1 : 0.5) * rearHealth;
     }
     if (this.mats.brake) {
-      this.mats.brake.emissiveIntensity = physics.brakeLightOn ? 6.2 : autoLights ? 0.9 : 0.12;
+      this.mats.brake.emissiveIntensity = (physics.brakeLightOn ? 6.2 : autoLights ? 0.9 : 0.12) * rearHealth;
     }
     if (this.mats.reverse) {
       this.mats.reverse.emissiveIntensity = physics.reverseLightOn ? 5.2 : 0.06;
     }
-    this.brakeGlow.intensity = physics.brakeLightOn ? 4.8 : 0.0;
+    this.brakeGlow.intensity = physics.brakeLightOn ? 4.8 * rearHealth : 0.0;
     this.brakeGlow.visible = physics.brakeLightOn;
+
+    // Emit realistic radiator steam / dark engine smoke when front/engine is damaged!
+    if (crashEffects && dmg.engine > 0.25) {
+      this._smokeTimer += dt;
+      const interval = dmg.engine > 0.65 ? 0.065 : 0.14;
+      if (this._smokeTimer >= interval) {
+        this._smokeTimer = 0;
+        const hoodWorld = new THREE.Vector3(0.0, 1.08, -1.85).applyMatrix4(this.root.matrixWorld);
+        const carVel = fwdWorld.clone().multiplyScalar(physics.vLong);
+        const smokeType = dmg.engine > 0.75 ? (Math.random() > 0.75 ? 'fire' : 'dark') : dmg.engine > 0.48 ? 'dark' : 'steam';
+        crashEffects.spawnSmoke(hoodWorld, smokeType, carVel, 0.55 + dmg.engine * 0.6);
+      }
+    }
 
     // Turn signals
     const blinkOn = Math.floor(timeSec / 0.38) % 2 === 0;
@@ -345,7 +503,7 @@ export class AlphardRig {
     this.mirrorMat.uniforms.uNightMix.value = nightMix;
     this.mirrorMat.uniforms.uTailgateFlash.value = tailgateFlash;
 
-    // 7. Dynamic In-Cabin Sweeping Light & Windshield Optical Glare!
+    // 7. Dynamic In-Cabin Sweeping Light & Windshield Optical Glare + Spiderweb Cracks!
     const inTunnel = f.tunnelFactor > 0.35;
     const lampSpacing = inTunnel ? 13.0 : 44.0;
     const lampPhase = ((physics.s % lampSpacing) + lampSpacing) % lampSpacing / lampSpacing;
@@ -354,6 +512,7 @@ export class AlphardRig {
     let leadRedFactor = frontBrakeGlow;
     for (let i = 0; i < trafficVehicles.length; i++) {
       const tv = trafficVehicles[i];
+      if (tv.phase === 'crash_fall') continue;
       const gap = tv.s - physics.s;
       if (gap > 3.5 && gap < 28 && Math.abs(tv.lateral - physics.lateral) < 3.4) {
         leadRedFactor = Math.max(leadRedFactor, 1.0 - (gap - 3.5) / 24.5);
@@ -388,6 +547,7 @@ export class AlphardRig {
       0.52 + Math.sin(physics.s * 0.03) * 0.14,
       THREE.MathUtils.lerp(0.62, 0.95, lampPhase)
     );
+    this.windshieldMat.uniforms.uCrackIntensity.value = dmg.windshield;
   }
 
   /**

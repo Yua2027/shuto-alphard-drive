@@ -15,6 +15,7 @@ import { AlphardRig, ALPHARD_PAINTS } from './engine/alphardRig.js';
 import { AtmosphereController } from './engine/atmosphere.js';
 import { CinematicDashcamShader } from './engine/cinematicPass.js';
 import { ShutoAudioEngine } from './engine/audioEngine.js';
+import { CrashEffects } from './engine/crashEffects.js';
 import { HudController } from './ui/hudController.js';
 
 const BASE_URL = import.meta.env.BASE_URL;
@@ -38,6 +39,8 @@ class ShutoAlphardApp {
     this.paused = false;
     this.autoSteer = false; // 自動運転モード（ハンドルのみ自動操作 / Toyota LTA）
     this.autoSteerLaneLat = 0.0;
+    this.autoSteerGoalLat = 0.0;
+    this.autoSteerDecisionTimer = 0.0;
     this.autoSteerSmooth = 0.0;
     this.cameraModeIdx = 0;
     this.timeIdx = 0; // Default: 深夜 Night
@@ -45,7 +48,7 @@ class ShutoAlphardApp {
     this.orbitAngle = 0.72;
     this.simTime = 0;
 
-    // Input & double-tap Jet Overboost + Retaliation state
+    // Input & double-tap Jet Overboost + Retaliation state (multi-touch simultaneous!)
     this.keys = new Set();
     this.touchState = { left: false, right: false, gas: false, brake: false, retaliate: false };
     this.lastGasTapTime = 0;
@@ -53,12 +56,13 @@ class ShutoAlphardApp {
     this.autoRetaliateFlashing = false;
     this.autoRetaliateHonkCooldown = 0;
 
-    // Smoothed camera + physical expansion-joint jolt impulse
+    // Smoothed camera + physical expansion-joint jolt & crash shake impulse
     this.camPosSmooth = new THREE.Vector3();
     this.camLookSmooth = new THREE.Vector3();
     this.camInitialized = false;
     this.jointJolt = 0;
     this.jointJoltVel = 0;
+    this.crashShake = 0;
 
     this._initRendererAndScene();
     this._bindInputs();
@@ -100,12 +104,13 @@ class ShutoAlphardApp {
     this.cinematicPass = new ShaderPass(CinematicDashcamShader);
     this.composer.addPass(this.cinematicPass);
 
-    // Core world, physics, atmosphere, audio, and HUD
+    // Core world, physics, atmosphere, audio, crash FX, and HUD
     this.spline = new RouteSpline();
     this.atmosphere = new AtmosphereController(this.scene, this.renderer);
     this.world = new ShutoWorld(this.scene, this.spline, BASE_URL);
     this.physics = new AlphardPhysics(this.spline);
     this.audio = new ShutoAudioEngine();
+    this.crashEffects = new CrashEffects(this.scene);
     this.hud = new HudController(this.spline);
 
     window.addEventListener('resize', () => this._onResize());
@@ -234,7 +239,10 @@ class ShutoAlphardApp {
     if (this.autoSteer) {
       // Lock cleanly onto the player's current lateral lane position!
       const hw = this.physics.roadFrame.halfWidth;
-      this.autoSteerLaneLat = THREE.MathUtils.clamp(this.physics.lateral, -(hw - 1.5), hw - 1.5);
+      const curLat = THREE.MathUtils.clamp(this.physics.lateral, -(hw - 1.65), hw - 1.65);
+      this.autoSteerLaneLat = curLat;
+      this.autoSteerGoalLat = curLat;
+      this.autoSteerDecisionTimer = 0;
     }
     const btn = document.getElementById('btn-autosteer');
     if (btn) {
@@ -365,6 +373,9 @@ class ShutoAlphardApp {
       if (btn) btn.textContent = mode;
     });
     document.getElementById('btn-telem')?.addEventListener('click', () => this.hud.toggleTelemetry());
+    document.getElementById('btn-repair')?.addEventListener('click', () => {
+      this.physics.repairDamage();
+    });
     document.getElementById('btn-mute')?.addEventListener('click', (e) => {
       this.audio.setMuted(!this.audio.muted);
       e.currentTarget.textContent = this.audio.muted ? '音 OFF' : '音 ON';
@@ -394,27 +405,84 @@ class ShutoAlphardApp {
     window.addEventListener('pointerdown', resumeAudioOnGesture, { passive: true });
     window.addEventListener('touchend', resumeAudioOnGesture, { passive: true });
 
+    /**
+     * True Multi-Touch Simultaneous Button Handler:
+     * Tracks every finger independently by touch.identifier so players can hold
+     * ACCEL + 報復⚡ + ◀/▶ (or BRAKE + steer) simultaneously with zero zoom & zero drop!
+     */
     const bindHold = (id, key, onPressExtra = null, onReleaseExtra = null) => {
       const el = document.getElementById(id);
       if (!el) return;
-      const on = (ev) => {
-        ev.preventDefault();
-        resumeAudioOnGesture();
-        this.touchState[key] = true;
-        if (onPressExtra) onPressExtra();
+      const activeIds = new Set();
+
+      const syncActive = (freshPress) => {
+        const isNow = activeIds.size > 0;
+        const was = this.touchState[key];
+        this.touchState[key] = isNow;
+        el.classList.toggle('pressed', isNow);
+        if (isNow && (!was || freshPress)) {
+          resumeAudioOnGesture();
+          if (onPressExtra) onPressExtra();
+        } else if (!isNow && was) {
+          if (onReleaseExtra) onReleaseExtra();
+        }
       };
-      const off = (ev) => {
+
+      // Native Touch Events (iOS Safari / Android Chrome multi-finger!)
+      el.addEventListener(
+        'touchstart',
+        (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          let added = false;
+          for (let i = 0; i < ev.changedTouches.length; i++) {
+            const tid = `t-${ev.changedTouches[i].identifier}`;
+            if (!activeIds.has(tid)) {
+              activeIds.add(tid);
+              added = true;
+            }
+          }
+          syncActive(added);
+        },
+        { passive: false }
+      );
+      el.addEventListener(
+        'touchmove',
+        (ev) => {
+          ev.preventDefault();
+        },
+        { passive: false }
+      );
+      const onTouchEnd = (ev) => {
         ev.preventDefault();
-        this.touchState[key] = false;
-        if (onReleaseExtra) onReleaseExtra();
+        ev.stopPropagation();
+        for (let i = 0; i < ev.changedTouches.length; i++) {
+          activeIds.delete(`t-${ev.changedTouches[i].identifier}`);
+        }
+        syncActive(false);
       };
-      el.addEventListener('pointerdown', on);
-      el.addEventListener('pointerup', off);
-      el.addEventListener('pointerleave', off);
-      el.addEventListener('pointercancel', off);
-      // Prevent iOS Safari rapid double-tap zoom directly on touch buttons!
-      el.addEventListener('touchstart', (e) => e.preventDefault(), { passive: false });
+      el.addEventListener('touchend', onTouchEnd, { passive: false });
+      el.addEventListener('touchcancel', onTouchEnd, { passive: false });
+
+      // Desktop / non-touch pointer fallback (guarded so touch never double-fires!)
+      el.addEventListener('pointerdown', (ev) => {
+        if (ev.pointerType === 'touch') return;
+        ev.preventDefault();
+        const pid = `p-${ev.pointerId}`;
+        const fresh = !activeIds.has(pid);
+        activeIds.add(pid);
+        syncActive(fresh);
+      });
+      const onPtrUp = (ev) => {
+        if (ev.pointerType === 'touch') return;
+        activeIds.delete(`p-${ev.pointerId}`);
+        syncActive(false);
+      };
+      el.addEventListener('pointerup', onPtrUp);
+      el.addEventListener('pointerleave', onPtrUp);
+      el.addEventListener('pointercancel', onPtrUp);
     };
+
     bindHold('touch-left', 'left');
     bindHold('touch-right', 'right');
     bindHold('touch-gas', 'gas', () => this._registerGasTap());
@@ -423,7 +491,7 @@ class ShutoAlphardApp {
       'touch-retaliate',
       'retaliate',
       () => {
-        this.manualFlashTimer = 0.8;
+        this.manualFlashTimer = 0.85;
         this.audio.setHorn(true);
       },
       () => {
@@ -433,90 +501,202 @@ class ShutoAlphardApp {
   }
 
   /**
-   * Critically-Damped Stanley + PD + Ackermann Feedforward Auto-Steer (LTA):
+   * Natural Human-Like Auto-Steer (LTA) with Smooth Car & Wall Avoidance:
+   *  - Scans multi-lane openings well ahead (24m-96m) & avoids cars, tunnel wrecks, and barriers smoothly!
+   *  - Feels natural & human (subtle organic lane drift, gentle inside-apex curve line, realistic lane-change tempo)
+   *    rather than rigid robotic snapping!
    *  - ZERO snaking / zero wheel twitching on straights all the way to 320 km/h!
-   *  - Silky single-sweep cornering through Oi JCT, Yamate Tunnel, & Ohashi JCT spiral
-   *  - AUTOMATIC RETALIATION: When a provoked aggressor is ahead, smoothly locks onto their lane,
-   *    auto-flashes high beams (パッシング) & honks until they surrender with apology hazards!
+   *  - AUTOMATIC RETALIATION: Locks onto a provoked aggressor ahead to flash & honk them until they lose control,
+   *    while keeping a safe bumper buffer so you avoid slamming into them!
    *  - NEVER overrides throttle or brake — player controls speed 100%!
    */
   _computeAutoSteer(dt, manualSteerBias, trafficVehicles) {
     const p = this.physics;
     const fNow = p.roadFrame;
-    const maxSafeLat = fNow.halfWidth - 1.55;
+    const speedAbs = Math.max(4.0, Math.abs(p.vLong));
+    const maxSafeLat = Math.max(1.2, fNow.halfWidth - 1.68);
 
     this.autoRetaliateFlashing = false;
     this.autoRetaliateHonkCooldown = Math.max(0, this.autoRetaliateHonkCooldown - dt);
+    this.autoSteerDecisionTimer = Math.max(0, this.autoSteerDecisionTimer - dt);
 
     const targetAgg = this.traffic ? this.traffic.retaliationTarget : null;
 
-    if (Math.abs(manualSteerBias) > 0.05) {
-      // Player manual lane-change nudge always takes priority
-      this.autoSteerLaneLat -= manualSteerBias * 3.4 * dt;
-    } else if (targetAgg && targetAgg.provoked) {
-      // === AUTOMATIC RETALIATION (自動煽り返し・報復追尾!) ===
-      // Smoothly lock onto the provoked aggressor's lane so you sit squarely behind their bumper!
-      const aggLat = THREE.MathUtils.clamp(targetAgg.lateral, -maxSafeLat, maxSafeLat);
-      this.autoSteerLaneLat += (aggLat - this.autoSteerLaneLat) * Math.min(1, dt * 3.6);
+    // Smooth lookahead curvature preview (anticipates corners naturally before apex!)
+    const lookS = Math.min(this.spline.totalLength - 5, p.s + Math.min(28, 7 + speedAbs * 0.20));
+    const fCurve = this.spline.getFrameAt(lookS);
+    const avgCurv = fNow.curvature * 0.62 + fCurve.curvature * 0.38;
 
-      const gap = targetAgg.s - p.s;
-      if (gap > 5.0 && gap < 34.0 && Math.abs(targetAgg.lateral - p.lateral) < 2.8) {
-        // Rapid automatic high-beam パッシング!
-        const flashCyc = (this.simTime * 1.0) % 0.65;
-        this.autoRetaliateFlashing = flashCyc < 0.30;
-        // Periodic automatic horn blast to force surrender!
-        if (this.autoRetaliateHonkCooldown <= 0) {
-          this.autoRetaliateHonkCooldown = 2.4;
-          if (this.audio) this.audio.triggerAggressorHorn(6.0);
-        }
-      }
+    // 1. Decide target lane naturally (manual bias > emergency avoidance > auto-retaliation > clear lane flow)
+    let laneChangeSpeed = 2.6;
+    if (Math.abs(manualSteerBias) > 0.05) {
+      this.autoSteerGoalLat = THREE.MathUtils.clamp(
+        this.autoSteerLaneLat - manualSteerBias * 3.8 * dt,
+        -maxSafeLat,
+        maxSafeLat
+      );
+      this.autoSteerLaneLat = this.autoSteerGoalLat;
     } else {
-      // Gentle obstacle avoidance for ordinary slower traffic ahead
+      // Check immediate close-in hazard (< 24m ahead) so human reflex kicks in promptly if cut off
+      let urgentThreat = false;
+      const scanAhead = Math.min(96.0, 26.0 + speedAbs * 0.92);
       for (let i = 0; i < trafficVehicles.length; i++) {
         const tv = trafficVehicles[i];
-        if (tv.role !== 'normal') continue;
+        if (tv.phase === 'crash_fall' && (tv.fallY || 0) < -0.6) continue;
         const gap = tv.s - p.s;
-        if (gap > 5.0 && gap < 36.0 && Math.abs(tv.lateral - this.autoSteerLaneLat) < 2.25 && tv.speed < p.vLong + 1.5) {
-          const dodgeDir = this.autoSteerLaneLat >= 0 ? -1 : 1;
-          this.autoSteerLaneLat += dodgeDir * 2.4 * dt;
+        if (gap > 3.5 && gap < 24.0 && Math.abs(tv.lateral - this.autoSteerLaneLat) < 2.25 && tv.speed < speedAbs - 1.5) {
+          urgentThreat = true;
           break;
         }
       }
+
+      if (urgentThreat) laneChangeSpeed = 4.5;
+
+      // Refresh natural lane choice on human glance cadence (~0.14s) or immediately on urgent cut-in
+      if (this.autoSteerDecisionTimer <= 0 || urgentThreat) {
+        this.autoSteerDecisionTimer = 0.14;
+
+        // Build 5 natural candidate lateral paths across the expressway
+        const candidates = [
+          -maxSafeLat,
+          -maxSafeLat * 0.48,
+          0.0,
+          maxSafeLat * 0.48,
+          maxSafeLat,
+        ];
+
+        // Natural slight inside-apex preference on corners (like a real Shuto driver!)
+        const naturalApexLat = THREE.MathUtils.clamp(-Math.sign(avgCurv) * Math.min(0.45, Math.abs(avgCurv) * 60), -maxSafeLat * 0.5, maxSafeLat * 0.5);
+
+        // If auto-retaliating against a provoked aggressor ahead, bias toward their lane
+        // unless closing right onto their bumper (< 9.5m), where we smoothly slip aside to avoid rear-ending!
+        let desiredGoal = this.autoSteerGoalLat;
+        let preferRetaliate = false;
+        if (targetAgg && targetAgg.provoked) {
+          const aggGap = targetAgg.s - p.s;
+          if (aggGap > 9.5 && aggGap < 95.0) {
+            preferRetaliate = true;
+            desiredGoal = THREE.MathUtils.clamp(targetAgg.lateral, -maxSafeLat, maxSafeLat);
+            candidates.push(desiredGoal);
+          }
+        }
+
+        let bestLat = candidates[2];
+        let bestCost = Infinity;
+
+        for (let c = 0; c < candidates.length; c++) {
+          const candLat = THREE.MathUtils.clamp(candidates[c], -maxSafeLat, maxSafeLat);
+          // Slight hysteresis to stay in current lane + subtle natural curve apexing
+          let cost = Math.abs(candLat - this.autoSteerLaneLat) * 0.38;
+          cost += Math.abs(candLat - naturalApexLat) * 0.12;
+          // Mild preference away from hugging the very edge wall unless dodging traffic
+          const wallEdgeRatio = Math.abs(candLat) / Math.max(0.5, maxSafeLat);
+          if (wallEdgeRatio > 0.85) cost += (wallEdgeRatio - 0.85) * 2.2;
+
+          if (preferRetaliate) {
+            cost += Math.abs(candLat - desiredGoal) * 1.15;
+          }
+
+          // Score clearance against ALL vehicles (ordinary traffic, wrecks, & aggressors!)
+          for (let i = 0; i < trafficVehicles.length; i++) {
+            const tv = trafficVehicles[i];
+            if (tv.phase === 'crash_fall' && (tv.fallY || 0) < -0.6) continue;
+            const gap = tv.s - p.s;
+            if (gap < -7.5 || gap > scanAhead) continue;
+
+            const latSep = Math.abs(tv.lateral - candLat);
+            const carClearance = (tv.width || 1.9) * 0.5 + 1.48;
+            if (latSep >= carClearance + 0.85) continue;
+
+            // Blind-spot side protection (never swerve into a car right beside us!)
+            if (gap > -6.5 && gap <= 8.5) {
+              if (latSep < carClearance) {
+                cost += 120.0 * (1.0 - latSep / carClearance);
+              }
+              continue;
+            }
+
+            // Ahead obstacle penalty scaled by closing speed & time-to-collision!
+            const closing = Math.max(0.5, speedAbs - tv.speed);
+            const isWreck = tv.phase === 'crash_tunnel';
+            const isRetalTarget = preferRetaliate && tv === targetAgg && gap > 10.5;
+            if (isRetalTarget) continue; // intentionally trailing provoked target safely!
+
+            const ttc = gap / closing;
+            const proximityWeight = Math.max(0, 1.0 - gap / scanAhead);
+            const ttcWeight = ttc < 4.0 ? (4.0 - ttc) * 3.8 : 0.0;
+            const latOverlap = Math.max(0, 1.0 - latSep / (carClearance + 0.55));
+            const wreckMult = isWreck ? 2.6 : 1.0;
+
+            cost += (proximityWeight * 9.0 + ttcWeight) * latOverlap * latOverlap * wreckMult;
+          }
+
+          if (cost < bestCost) {
+            bestCost = cost;
+            bestLat = candLat;
+          }
+        }
+
+        this.autoSteerGoalLat = bestLat;
+      }
+
+      // Auto-retaliation high-beam flashing & horn when locked behind provoked aggressor!
+      if (targetAgg && targetAgg.provoked) {
+        const gap = targetAgg.s - p.s;
+        if (gap > 5.0 && gap < 34.0 && Math.abs(targetAgg.lateral - p.lateral) < 2.8) {
+          const flashCyc = (this.simTime * 1.0) % 0.65;
+          this.autoRetaliateFlashing = flashCyc < 0.30;
+          if (this.autoRetaliateHonkCooldown <= 0) {
+            this.autoRetaliateHonkCooldown = 2.4;
+            if (this.audio) this.audio.triggerAggressorHorn(6.0);
+          }
+        }
+      }
+
+      // Smoothly move lane target toward chosen opening at a natural human steering tempo
+      const diffGoal = this.autoSteerGoalLat - this.autoSteerLaneLat;
+      const maxStep = laneChangeSpeed * dt;
+      this.autoSteerLaneLat += THREE.MathUtils.clamp(diffGoal, -maxStep, maxStep);
     }
 
     this.autoSteerLaneLat = THREE.MathUtils.clamp(this.autoSteerLaneLat, -maxSafeLat, maxSafeLat);
 
-    // --- Critically-Damped Stanley + Yaw-Rate PD Controller (ZERO SNAKING AT 320 km/h!) ---
-    const speedAbs = Math.max(4.0, Math.abs(p.vLong));
+    // Subtle organic human hand-drift (±0.13m slow gentle sway when clear of walls -> natural, not robotic!)
+    const wallMargin = Math.max(0, maxSafeLat - Math.abs(this.autoSteerLaneLat));
+    const driftScale = Math.min(1.0, wallMargin / 0.8) * Math.min(1.0, speedAbs / 18.0);
+    const humanDrift =
+      (Math.sin(this.simTime * 0.43 + 0.6) * 0.085 + Math.sin(this.simTime * 0.19) * 0.055) * driftScale;
+    const effectiveLaneTarget = THREE.MathUtils.clamp(this.autoSteerLaneLat + humanDrift, -maxSafeLat, maxSafeLat);
+
+    // --- Critically-Damped Stanley + Yaw-Rate PD + Wall-Protection Controller ---
     const roadYaw = Math.atan2(-fNow.tangent.x, -fNow.tangent.z);
     let headingErr = roadYaw - p.yaw;
     while (headingErr > Math.PI) headingErr -= Math.PI * 2;
     while (headingErr < -Math.PI) headingErr += Math.PI * 2;
 
-    // Cross-track error (lateral > target -> car is too far RIGHT -> steer LEFT (+))
-    const latErr = p.lateral - this.autoSteerLaneLat;
-    const crossTrackTerm = Math.atan2(1.45 * latErr, Math.max(10.0, speedAbs * 0.85));
+    // Cross-track error (+ extra gentle barrier-avoidance reflex if drifting close to walls in fast corners!)
+    const latErr = p.lateral - effectiveLaneTarget;
+    const distToWall = fNow.halfWidth - Math.abs(p.lateral);
+    const wallPush = distToWall < 1.85 ? Math.sign(p.lateral) * (1.85 - distToWall) * 0.85 : 0.0;
+    const crossTrackTerm = Math.atan2(1.48 * (latErr + wallPush), Math.max(10.0, speedAbs * 0.82));
 
-    // Smooth lookahead curvature feedforward (12m ahead so wheel turns smoothly BEFORE apex!)
-    const fCurve = this.spline.getFrameAt(Math.min(this.spline.totalLength - 5, p.s + Math.min(24, 6 + speedAbs * 0.18)));
-    const avgCurv = fNow.curvature * 0.65 + fCurve.curvature * 0.35;
+    // Smooth lookahead curvature feedforward (turns smoothly before apex)
     const curvFeed = Math.atan(3.0 * avgCurv);
 
-    // Derivative yaw-rate damping completely kills steering overshoot & snaking!
+    // Derivative yaw-rate damping completely prevents steering overshoot & snaking!
     const desiredYawRate = speedAbs * avgCurv;
     const yawRateErr = p.yawRate - desiredYawRate;
     const dampTerm = -yawRateErr * 0.28;
 
-    const desiredWheelAngle = headingErr * 0.72 + crossTrackTerm + curvFeed + dampTerm;
+    const desiredWheelAngle = headingErr * 0.74 + crossTrackTerm + curvFeed + dampTerm;
 
     // Invert exact vehicle speed-sensitive steering range
     const speedSteerScale = Math.max(0.08, 1.0 / (1.0 + Math.pow(speedAbs / 24.0, 1.55)));
     const maxSteerNow = 0.56 * speedSteerScale;
     let rawCmd = THREE.MathUtils.clamp(desiredWheelAngle / Math.max(0.04, maxSteerNow), -1.0, 1.0);
 
-    // Subtle deadband + smooth low-pass filter so wheel stays razor-steady on straights!
-    if (Math.abs(rawCmd) < 0.008 && Math.abs(avgCurv) < 0.0005) rawCmd = 0;
-    this.autoSteerSmooth += (rawCmd - this.autoSteerSmooth) * Math.min(1, dt * 11.0);
+    if (Math.abs(rawCmd) < 0.008 && Math.abs(avgCurv) < 0.0005 && distToWall > 2.2) rawCmd = 0;
+    this.autoSteerSmooth += (rawCmd - this.autoSteerSmooth) * Math.min(1, dt * 10.5);
     return this.autoSteerSmooth;
   }
 
@@ -599,8 +779,14 @@ class ShutoAlphardApp {
       this.camera.updateProjectionMatrix();
     }
 
+    this.crashShake *= Math.exp(-dt * 9.5);
+    const shakeAmt = this.crashShake * (mode === 'cockpit' ? 0.14 : 0.22);
+    const shakeX = Math.sin(this.simTime * 71.0) * shakeAmt;
+    const shakeY = Math.cos(this.simTime * 89.0) * shakeAmt;
+
     this.camera.position.copy(this.camPosSmooth);
-    this.camera.position.y += this.jointJolt * (mode === 'cockpit' ? 0.55 : 0.85);
+    this.camera.position.x += shakeX;
+    this.camera.position.y += this.jointJolt * (mode === 'cockpit' ? 0.55 : 0.85) + shakeY;
     this.camera.up.copy(mode === 'cockpit' ? pose.up : THREE.Object3D.DEFAULT_UP);
     this.camera.lookAt(this.camLookSmooth);
 
@@ -640,6 +826,26 @@ class ShutoAlphardApp {
     const controls = this._gatherControls(dt, trafficArr);
     this.physics.update(dt, controls, trafficArr);
 
+    // Process real speed-based Alphard crash events (sparks, smoke, camera impact jolt, metallic crunch!)
+    if (this.physics.impactQueue.length > 0) {
+      for (let i = 0; i < this.physics.impactQueue.length; i++) {
+        const imp = this.physics.impactQueue[i];
+        const intensity = Math.min(1.25, 0.25 + imp.severity * 1.15);
+        this.crashShake = Math.min(1.4, this.crashShake + intensity * 0.85);
+        if (this.drivingStarted && this.audio) {
+          this.audio.triggerCrash(intensity, imp.impactMs > 11.5);
+        }
+        if (this.crashEffects) {
+          const sparkCount = Math.round(8 + imp.severity * 24);
+          this.crashEffects.spawnSparks(imp.worldPoint, sparkCount, null, 0.75 + imp.severity * 0.9);
+          if (imp.severity > 0.28) {
+            this.crashEffects.spawnSmoke(imp.worldPoint, imp.severity > 0.62 ? 'dark' : 'steam', null, 0.8 + imp.severity * 0.7);
+          }
+        }
+      }
+      this.physics.impactQueue.length = 0;
+    }
+
     if (!this.drivingStarted && this.physics.s > 2200) {
       this.physics.resetAt(80, 0.0);
     }
@@ -653,10 +859,14 @@ class ShutoAlphardApp {
     if (isFlashing) this.physics.highBeam = true;
 
     if (this.traffic) {
-      this.traffic.update(dt, this.physics, this.drivingStarted ? this.audio : null, this.simTime, {
-        flashing: isFlashing,
-        honking: isHonking,
-      });
+      this.traffic.update(
+        dt,
+        this.physics,
+        this.drivingStarted ? this.audio : null,
+        this.simTime,
+        { flashing: isFlashing, honking: isHonking },
+        this.crashEffects
+      );
     }
 
     const isCockpit = this.drivingStarted && CAMERA_MODES[this.cameraModeIdx].id === 'cockpit';
@@ -670,9 +880,13 @@ class ShutoAlphardApp {
       isCockpit,
       trafficArr,
       tailgateFlash,
-      frontBrakeGlow
+      frontBrakeGlow,
+      this.crashEffects,
+      dt
     );
     this.physics.highBeam = savedHighBeam;
+
+    if (this.crashEffects) this.crashEffects.update(dt);
 
     this.atmosphere.update(dt, this.physics, this.spline, this.bloomPass);
     this.world.update(this.simTime, this.atmosphere.currentPreset);
