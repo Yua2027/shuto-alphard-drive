@@ -348,10 +348,20 @@ class ShutoAlphardApp {
       document.getElementById('finish-overlay')?.classList.add('hidden');
     });
 
+    // Auto-recover iOS Safari AudioContext if suspended/interrupted on any touch or click!
+    const resumeAudioOnGesture = () => {
+      if (this.drivingStarted && !this.audio.muted) {
+        if (!this.audio.initialized) this.audio.init();
+        else this.audio.unlock();
+      }
+    };
+    window.addEventListener('pointerdown', resumeAudioOnGesture, { passive: true });
+    window.addEventListener('touchend', resumeAudioOnGesture, { passive: true });
+
     const bindHold = (id, key) => {
       const el = document.getElementById(id);
       if (!el) return;
-      const on = (ev) => { ev.preventDefault(); this.touchState[key] = true; };
+      const on = (ev) => { ev.preventDefault(); resumeAudioOnGesture(); this.touchState[key] = true; };
       const off = (ev) => { ev.preventDefault(); this.touchState[key] = false; };
       el.addEventListener('pointerdown', on);
       el.addEventListener('pointerup', off);

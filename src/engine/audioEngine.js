@@ -14,17 +14,51 @@ export class ShutoAudioEngine {
     this.ctx = null;
     this.initialized = false;
     this.muted = false;
-    this.masterVolume = 0.72;
+    this.masterVolume = 0.92;
 
     this.blinkerTimer = 0;
     this.blinkerPhase = false;
     this.hornActive = false;
     this.prevGear = 4;
+    this._iosAudioEl = null;
+  }
+
+  /**
+   * Unlocks Web Audio on iOS Safari / Android / Desktop & forces media playback channel
+   * so sound plays cleanly even when iPhone is in Silent Mode (マナーモード)!
+   */
+  unlock() {
+    try {
+      if (typeof navigator !== 'undefined' && navigator.audioSession) {
+        navigator.audioSession.type = 'playback';
+      }
+    } catch (_) {
+      // Ignore on browsers without AudioSession API
+    }
+
+    // Play a tiny silent WAV via <audio> once on user gesture to switch iOS WebKit to Playback audio category
+    if (!this._iosAudioEl && typeof Audio !== 'undefined') {
+      try {
+        const silentWav =
+          'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
+        const el = new Audio(silentWav);
+        el.setAttribute('playsinline', '');
+        el.loop = false;
+        el.volume = 0.01;
+        const p = el.play();
+        if (p && typeof p.catch === 'function') p.catch(() => {});
+        this._iosAudioEl = el;
+      } catch (_) {}
+    }
+
+    if (this.ctx && this.ctx.state !== 'running') {
+      this.ctx.resume().catch(() => {});
+    }
   }
 
   init() {
+    this.unlock();
     if (this.initialized) {
-      if (this.ctx && this.ctx.state === 'suspended') this.ctx.resume();
       return;
     }
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
@@ -32,10 +66,13 @@ export class ShutoAudioEngine {
 
     this.ctx = new AudioCtx();
     const ctx = this.ctx;
+    if (ctx.state !== 'running') {
+      ctx.resume().catch(() => {});
+    }
 
     // Master output + soft limiter compressor
     this.masterGain = ctx.createGain();
-    this.masterGain.gain.value = this.masterVolume;
+    this.masterGain.gain.value = this.muted ? 0.0 : this.masterVolume;
 
     const compressor = ctx.createDynamicsCompressor();
     compressor.threshold.value = -10;
@@ -58,23 +95,22 @@ export class ShutoAudioEngine {
     this.convolver.buffer = this._createTunnelImpulse(ctx, 1.55, 2.8);
     const reverbFilter = ctx.createBiquadFilter();
     reverbFilter.type = 'lowpass';
-    reverbFilter.frequency.value = 2400;
+    reverbFilter.frequency.value = 2600;
     this.wetBus.connect(this.convolver);
     this.convolver.connect(reverbFilter);
     reverbFilter.connect(this.masterGain);
 
-    // === 1. 2.4L Turbo I4 Engine Synthesizer ===
+    // === 1. 2.4L Turbo I4 Engine Synthesizer (tuned with mid-range presence for iPhone speakers too!) ===
     this.engineGain = ctx.createGain();
-    this.engineGain.gain.value = 0.18;
+    this.engineGain.gain.value = 0.24;
 
-    // Warm saturation curve for luxury exhaust richness
     this.engineShaper = ctx.createWaveShaper();
-    this.engineShaper.curve = this._makeSoftClipCurve(2.2);
+    this.engineShaper.curve = this._makeSoftClipCurve(2.6);
 
     this.engineFilter = ctx.createBiquadFilter();
     this.engineFilter.type = 'lowpass';
-    this.engineFilter.frequency.value = 340;
-    this.engineFilter.Q.value = 2.4;
+    this.engineFilter.frequency.value = 520;
+    this.engineFilter.Q.value = 2.0;
 
     // 4-cylinder firing harmonics: sub-growl, fundamental (2x rev), 2nd harmonic (4x), intake bark (6x)
     this.engSub = ctx.createOscillator();
@@ -84,16 +120,16 @@ export class ShutoAudioEngine {
     this.engHarm = ctx.createOscillator();
     this.engHarm.type = 'sawtooth';
     this.engBark = ctx.createOscillator();
-    this.engBark.type = 'triangle';
+    this.engBark.type = 'sawtooth';
 
     this.engSubG = ctx.createGain();
-    this.engSubG.gain.value = 0.42;
+    this.engSubG.gain.value = 0.36;
     this.engMainG = ctx.createGain();
-    this.engMainG.gain.value = 0.36;
+    this.engMainG.gain.value = 0.42;
     this.engHarmG = ctx.createGain();
-    this.engHarmG.gain.value = 0.18;
+    this.engHarmG.gain.value = 0.28;
     this.engBarkG = ctx.createGain();
-    this.engBarkG.gain.value = 0.11;
+    this.engBarkG.gain.value = 0.20;
 
     this.engSub.connect(this.engSubG).connect(this.engineShaper);
     this.engMain.connect(this.engMainG).connect(this.engineShaper);
@@ -255,6 +291,10 @@ export class ShutoAudioEngine {
 
   setMuted(m) {
     this.muted = m;
+    if (!m) {
+      if (!this.initialized) this.init();
+      else this.unlock();
+    }
     if (this.masterGain && this.ctx) {
       this.masterGain.gain.setTargetAtTime(m ? 0.0 : this.masterVolume, this.ctx.currentTime, 0.04);
     }
@@ -405,20 +445,20 @@ export class ShutoAudioEngine {
     this.engBark.frequency.setTargetAtTime(firingHz * 3.0, now, 0.02);
 
     const load = physics.throttle;
-    const cutoff = (isCockpit ? 210 : 300) + load * 780 + (physics.rpm / 6300) * 650;
+    const cutoff = (isCockpit ? 380 : 480) + load * 980 + (physics.rpm / 6300) * 850;
     this.engineFilter.frequency.setTargetAtTime(cutoff, now, 0.04);
 
-    const engVol = (0.11 + load * 0.12 + (physics.rpm / 6300) * 0.09) * cabinMuffle;
+    const engVol = (0.19 + load * 0.20 + (physics.rpm / 6300) * 0.14) * cabinMuffle;
     this.engineGain.gain.setTargetAtTime(engVol, now, 0.04);
 
     // Turbo spool whistle
     this.turboOsc.frequency.setTargetAtTime(1950 + physics.boost * 2400, now, 0.05);
-    this.turboGain.gain.setTargetAtTime(physics.boost * 0.018 * (isCockpit ? 0.5 : 1.0), now, 0.06);
+    this.turboGain.gain.setTargetAtTime(physics.boost * 0.028 * (isCockpit ? 0.6 : 1.0), now, 0.06);
 
     // 3. Asphalt Road Roll & Wind Shear
     const speedNorm = Math.min(1.5, speedKmh / 140);
-    this.roadFilter.frequency.setTargetAtTime(120 + speedNorm * 240 + tFact * 90, now, 0.08);
-    this.roadGain.gain.setTargetAtTime(Math.min(0.32, speedNorm * 0.22 * (1 + tFact * 0.35)), now, 0.08);
+    this.roadFilter.frequency.setTargetAtTime(220 + speedNorm * 320 + tFact * 140, now, 0.08);
+    this.roadGain.gain.setTargetAtTime(Math.min(0.42, speedNorm * 0.30 * (1 + tFact * 0.40)), now, 0.08);
 
     const windAmt = Math.pow(Math.max(0, (speedKmh - 35) / 130), 1.7);
     this.windFilter.frequency.setTargetAtTime(480 + windAmt * 950, now, 0.1);
