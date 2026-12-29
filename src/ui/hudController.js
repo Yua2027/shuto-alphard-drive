@@ -123,11 +123,17 @@ export class HudController {
       this.elRpmText.textContent = `${(physics.rpm / 1000).toFixed(1)}k`;
     }
     if (this.elBoostFill) {
-      this.elBoostFill.style.width = `${Math.round(physics.boost * 100)}%`;
+      this.elBoostFill.style.width = `${Math.round((physics.overboostActive ? 1.0 : physics.boost) * 100)}%`;
+      this.elBoostFill.classList.toggle('overboost', physics.overboostActive);
     }
     if (this.elModeBadge) {
-      this.elModeBadge.textContent = physics.driveMode;
-      this.elModeBadge.dataset.mode = physics.driveMode;
+      if (physics.overboostActive) {
+        this.elModeBadge.textContent = 'JET BOOST';
+        this.elModeBadge.dataset.mode = 'BOOST';
+      } else {
+        this.elModeBadge.textContent = physics.driveMode;
+        this.elModeBadge.dataset.mode = physics.driveMode;
+      }
     }
 
     // 2. Section & Navigation Strip
@@ -167,7 +173,7 @@ export class HudController {
       this.elDistTotal.textContent = `${(physics.s / 1000).toFixed(2)} / ${(this.spline.totalLength / 1000).toFixed(1)} km`;
     }
 
-    // 3. Dashboard Warning, LTA Auto-Steer, & Aggressive Vehicle Alert Banner
+    // 3. Dashboard Warning, LTA Auto-Steer, & Aggressive Vehicle / Retaliation Alert Banner
     const blinkOn = Math.floor(timeSec / 0.38) % 2 === 0;
     if (this.elTurnL) {
       this.elTurnL.classList.toggle('active', (physics.blinker === -1 || physics.blinker === 2) && blinkOn);
@@ -190,7 +196,19 @@ export class HudController {
     }
     if (this.elAggAlert) {
       const alertType = drivingStarted && traffic ? traffic.activeAlert : null;
-      if (alertType === 'rear') {
+      this.elAggAlert.classList.remove('alert-success', 'alert-retaliate');
+      if (alertType === 'retaliated') {
+        this.elAggAlert.textContent = '⚡ 報復成功！相手車両がハザード謝罪・左車線へ退避';
+        this.elAggAlert.classList.add('alert-success');
+        this.elAggAlert.classList.remove('hidden');
+      } else if (alertType === 'retaliating') {
+        const prog = Math.round((traffic.retaliationProgress || 0) * 100);
+        this.elAggAlert.textContent = autoSteer
+          ? `🔥 自動報復中：煽り車両をパッシング追尾 (${prog}%)`
+          : `🔥 煽り返し・報復中！ (${prog}%)`;
+        this.elAggAlert.classList.add('alert-retaliate');
+        this.elAggAlert.classList.remove('hidden');
+      } else if (alertType === 'rear') {
         this.elAggAlert.textContent = '⚠ 後方車両 急接近・パッシング';
         this.elAggAlert.classList.remove('hidden');
       } else if (alertType === 'front') {

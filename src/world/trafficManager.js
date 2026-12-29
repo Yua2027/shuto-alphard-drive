@@ -1,12 +1,15 @@
 import * as THREE from 'three';
 
 /**
- * Realistic Japanese Shuto Expressway AI Traffic Manager + Aggressive Road-Rage Drivers (煽り運転車両):
- *  - Normal Tokyo traffic: Crown Sedans, Tokyo Taxis, HiAce Vans, 4-Ton Box Trucks
- *  - Rear Aggressor (後方煽り車): Black VIP sports sedan that closes right up to your rear bumper (8-12m),
- *    shadows your lane, weaves impatiently, flashes rapid double high-beams (パッシング!), & double-honks!
- *  - Front Aggressor (前方割込み・ブレーキ煽り車): Black sports sedan that overtakes, cuts sharply in front of
- *    your Alphard, slams its brakes with blazing crimson brake lamps, and weaves to block before blasting off!
+ * Realistic Japanese Shuto Expressway AI Traffic + Aggressive Road-Rage Drivers + Counter-Retaliation System!
+ *  - Rear Aggressor (後方煽り車): Closes up to your bumper, flashes high-beams (パッシング) & double-honks,
+ *    then blasts past — becoming a catchable RETALIATION TARGET!
+ *  - Front Aggressor (前方割込み・ブレーキ煽り車): Cuts sharply ahead & brake-checks you — becoming a RETALIATION TARGET!
+ *  - Retaliation / Counter-Tailgating (煽り返し・報復):
+ *      Catch up behind a provoked aggressor and pressure them (close tailgating, high-beam flashing, horn,
+ *      or overtaking + brake-checking). Their panic gauge fills -> they flash apology hazards (ハザード謝罪),
+ *      swerve defeated to the left shoulder lane, and yield!
+ *      In Auto-Drive (LTA) mode, your Alphard automatically locks onto them, flashes high-beams & honks to force surrender!
  */
 
 export class TrafficManager {
@@ -18,12 +21,15 @@ export class TrafficManager {
     this.group = new THREE.Group();
     this.scene.add(this.group);
 
-    // Live status exported for Cockpit Mirror flash, Cabin light, HUD warning, & Minimap radar
-    this.tailgateFlashIntensity = 0; // 0..1 white high-beam flash from rear tailgater
-    this.frontBrakeGlowIntensity = 0; // 0..1 red brake-check flash from front aggressor
-    this.activeAlert = null; // null | 'rear' | 'front'
+    // Live status exported for Cockpit Mirrors, Cabin light, HUD warning, Auto-Retaliation, & Radar
+    this.tailgateFlashIntensity = 0;
+    this.frontBrakeGlowIntensity = 0;
+    this.activeAlert = null; // null | 'rear' | 'front' | 'retaliating' | 'retaliated'
+    this.retaliationTarget = null; // Current provoked aggressor vehicle ahead that can be counter-tailgated!
+    this.retaliationProgress = 0; // 0..1 fear/surrender gauge of target
+    this.retaliatedToastTimer = 0;
 
-    this._spawnFleet(24);
+    this._spawnFleet(22);
     this._spawnAggressors();
   }
 
@@ -57,7 +63,7 @@ export class TrafficManager {
         if (child.name && child.name.startsWith('Wheel')) wheels.push(child);
       });
 
-      const s = 220 + (i * (this.spline.totalLength - 460)) / count;
+      const s = 240 + (i * (this.spline.totalLength - 480)) / count;
       const laneIdx = spec.lanePref === -1 ? -1 : i % 3 === 0 ? 1 : 0;
 
       this.group.add(mesh);
@@ -79,11 +85,6 @@ export class TrafficManager {
     }
   }
 
-  /**
-   * Spawns 2 menacing Black VIP Sedans:
-   *  1) Rear Tailgater / High-Beam Flasher (starts behind player & hunts their bumper!)
-   *  2) Front Cut-In & Brake-Checker (overtakes, swerves ahead, & brake-checks!)
-   */
   _spawnAggressors() {
     const baseSedan = this.templates.sedan;
     if (!baseSedan) return;
@@ -115,7 +116,6 @@ export class TrafficManager {
         }
       });
 
-      // Dynamic high-beam flash light on rear aggressor / crimson brake-check light on front aggressor!
       const beamLight = new THREE.PointLight(
         role === 'aggressor_rear' ? 0xf5f8ff : 0xff1a12,
         0,
@@ -140,100 +140,198 @@ export class TrafficManager {
         s: startS,
         laneIdx: 0,
         lateral: 0,
-        desiredSpeed: 32,
+        desiredSpeed: 34,
         speed: 24,
         wheelSpin: 0,
         whooshCooldown: 0,
-        // Aggressor AI state machine
         phase: role === 'aggressor_rear' ? 'approach' : 'stalk',
         phaseTimer: 0,
         honkCooldown: 2.0,
-        flashPhase: 0,
         weavePhase: 0,
+        // Retaliation state (煽り返し・報復!)
+        provoked: false,
+        panicLevel: 0, // 0 -> 1 triggers apology hazard surrender!
       });
     };
 
-    // Rear tailgater starts 42m behind player on Bayshore (appears right away after launch!)
-    makeAggressor('aggressor_rear', 18, 0x090a0f);
-    // Front cut-in brake-checker starts 115m ahead (engages smoothly once cruising!)
-    makeAggressor('aggressor_front', 175, 0x161820);
+    makeAggressor('aggressor_rear', 20, 0x090a0f);
+    makeAggressor('aggressor_front', 165, 0x161820);
   }
 
-  _updateRearAggressor(v, dt, playerPhysics, audioEngine, timeSec) {
+  /**
+   * Evaluates whether the player (manually or via Auto-Drive Retaliation) is counter-tailgating,
+   * flashing high-beams, honking, or brake-checking a provoked aggressor!
+   */
+  _evaluateRetaliation(v, dt, playerPhysics, playerActions, timeSec) {
+    if (!v.provoked || v.phase === 'yielded') return false;
+
+    const aheadDist = v.s - playerPhysics.s; // >0 = target is AHEAD of Alphard
+    const latDiff = Math.abs(v.lateral - playerPhysics.lateral);
+
+    // 1) Counter-tailgating from behind (5m - 30m behind aggressor in same lane!)
+    let pressure = 0;
+    if (aheadDist > 4.5 && aheadDist < 32.0 && latDiff < 2.6) {
+      if (aheadDist < 18.0) pressure += 0.28; // close counter-tailgating intimidation!
+      if (playerActions.flashing) pressure += 0.55; // high-beam パッシング!
+      if (playerActions.honking) pressure += 0.50; // horn blast!
+      if (playerPhysics.overboostActive) pressure += 0.35; // roaring up in Jet Overboost!
+    }
+
+    // 2) Counter brake-check right in front of aggressor (-24m to -5m, player braking!)
+    if (aheadDist < -5.0 && aheadDist > -24.0 && latDiff < 2.4 && playerPhysics.brake > 0.35) {
+      pressure += 0.72;
+    }
+
+    if (pressure > 0.05) {
+      v.panicLevel = Math.min(1.0, v.panicLevel + pressure * dt);
+      // Target nervously swerves/twitches slightly under your pressure!
+      v.weavePhase += dt * 4.5;
+      this.activeAlert = 'retaliating';
+      this.retaliationProgress = Math.max(this.retaliationProgress, v.panicLevel);
+
+      if (v.panicLevel >= 1.0) {
+        v.phase = 'yielded';
+        v.phaseTimer = 0;
+        v.provoked = false;
+        this.retaliatedToastTimer = 4.2;
+        return true;
+      }
+    } else {
+      v.panicLevel = Math.max(0, v.panicLevel - dt * 0.08);
+    }
+
+    // Register as active retaliation target if ahead within 120m
+    if (aheadDist > 3.0 && aheadDist < 120.0 && !this.retaliationTarget) {
+      this.retaliationTarget = v;
+    }
+    return false;
+  }
+
+  _updateYieldedState(v, dt, playerPhysics, timeSec) {
+    const f = this.spline.getFrameAt(v.s);
+    const leftShoulder = -(f.halfWidth - 1.35);
+    // Swerve submissively to the far-left lane and slow down defeated!
+    v.lateral += (leftShoulder - v.lateral) * Math.min(1, dt * 3.8);
+    const slowSpd = Math.min(15.5, Math.max(10.0, playerPhysics.vLong * 0.45));
+    v.speed += (slowSpd - v.speed) * Math.min(1, dt * 4.0);
+    v.s += v.speed * dt;
+    if (v.s > this.spline.totalLength - 40) v.s = 30;
+
+    // Flash apology hazards (謝罪ハザード!) on rear tail lamps!
+    const hazardOn = Math.floor(timeSec / 0.32) % 2 === 0;
+    if (v.tlMat) {
+      v.tlMat.color.setHex(hazardOn ? 0xff9900 : 0x850505);
+      v.tlMat.emissive.setHex(hazardOn ? 0xff8800 : 0xff0a05);
+      v.tlMat.emissiveIntensity = hazardOn ? 14.0 : 2.5;
+    }
+    if (v.beamLight) {
+      v.beamLight.color.setHex(0xff8800);
+      v.beamLight.intensity = hazardOn ? 16.0 : 0.0;
+      v.beamLight.visible = hazardOn;
+    }
+
+    v.phaseTimer += dt;
+    // After 10 seconds (once you've roared past victorious!), reset them cleanly for a future encounter!
+    if (v.phaseTimer > 10.0 || playerPhysics.s - v.s > 130) {
+      v.panicLevel = 0;
+      v.provoked = false;
+      if (v.tlMat) {
+        v.tlMat.color.setHex(0xd80505);
+        v.tlMat.emissive.setHex(0xff0a05);
+      }
+      if (v.role === 'aggressor_rear') {
+        v.s = Math.max(12, playerPhysics.s - 85);
+        v.phase = 'approach';
+      } else {
+        v.s = Math.min(this.spline.totalLength - 180, playerPhysics.s + 160);
+        v.phase = 'stalk';
+      }
+      v.phaseTimer = 0;
+    }
+  }
+
+  _updateRearAggressor(v, dt, playerPhysics, audioEngine, timeSec, playerActions) {
+    if (v.phase === 'yielded') {
+      this._updateYieldedState(v, dt, playerPhysics, timeSec);
+      return;
+    }
+
     const f = this.spline.getFrameAt(v.s);
     const maxLat = f.halfWidth - 1.25;
-    const gap = playerPhysics.s - v.s; // positive = aggressor is BEHIND player
+    const gap = playerPhysics.s - v.s; // >0 = behind player
     v.phaseTimer += dt;
     v.honkCooldown = Math.max(0, v.honkCooldown - dt);
     v.weavePhase += dt * 2.8;
 
-    // Teleport smoothly behind player if player jumped sections or fell way behind/ahead
-    if (gap > 260 || gap < -120) {
+    if (gap > 260 || gap < -180) {
       v.s = Math.max(12, playerPhysics.s - 58);
       v.lateral = THREE.MathUtils.clamp(playerPhysics.lateral, -maxLat, maxLat);
       v.speed = Math.max(18, playerPhysics.vLong + 8);
       v.phase = 'approach';
       v.phaseTimer = 0;
+      v.provoked = false;
+      v.panicLevel = 0;
     }
 
     let flashAmt = 0;
     const playerSpeed = Math.max(8, playerPhysics.vLong);
 
     if (v.phase === 'approach') {
-      // Hunt right up behind Alphard's bumper!
       const targetLat = THREE.MathUtils.clamp(playerPhysics.lateral, -maxLat, maxLat);
       v.lateral += (targetLat - v.lateral) * Math.min(1, dt * 3.5);
       const desiredGap = 9.5;
-      const catchSpd = playerSpeed + THREE.MathUtils.clamp((gap - desiredGap) * 0.65, -4, 15);
+      const catchSpd = playerSpeed + THREE.MathUtils.clamp((gap - desiredGap) * 0.65, -4, 18);
       v.speed += (catchSpd - v.speed) * Math.min(1, dt * 3.8);
 
       if (gap < 17 && gap > 5.5) {
         v.phase = 'tailgate';
         v.phaseTimer = 0;
+        v.provoked = true; // Now eligible for retaliation!
       }
     } else if (v.phase === 'tailgate') {
-      // Menacing close tailgating (8.5m - 10.5m) with slight impatient left-right weaving & rapid パッシング!
       const weave = Math.sin(v.weavePhase) * 0.52;
       const targetLat = THREE.MathUtils.clamp(playerPhysics.lateral + weave, -maxLat, maxLat);
       v.lateral += (targetLat - v.lateral) * Math.min(1, dt * 4.5);
 
       const desiredGap = 8.8;
-      const matchSpd = playerSpeed + THREE.MathUtils.clamp((gap - desiredGap) * 1.4, -10, 14);
+      const matchSpd = playerSpeed + THREE.MathUtils.clamp((gap - desiredGap) * 1.4, -10, 16);
       v.speed += (Math.max(4, matchSpd) - v.speed) * Math.min(1, dt * 6.0);
 
-      // Rapid double high-beam flashing (パッシング: two sharp flashes every ~2.1s!)
       const cyc = (timeSec * 1.0) % 2.1;
-      if ((cyc > 0.15 && cyc < 0.30) || (cyc > 0.40 && cyc < 0.56)) {
-        flashAmt = 1.0;
-      }
+      if ((cyc > 0.15 && cyc < 0.30) || (cyc > 0.40 && cyc < 0.56)) flashAmt = 1.0;
 
-      // Impatient double-honk if tailgating closely for > 2.5s!
-      if (v.phaseTimer > 2.5 && v.honkCooldown <= 0 && gap < 14 && gap > 5) {
-        v.honkCooldown = 6.5;
+      if (v.phaseTimer > 2.2 && v.honkCooldown <= 0 && gap < 14 && gap > 5) {
+        v.honkCooldown = 6.0;
         if (audioEngine) audioEngine.triggerAggressorHorn(gap);
       }
 
-      // After ~9s of tailgating, aggressively swerve into adjacent lane and blast past!
-      if (v.phaseTimer > 9.0) {
+      // Check if player retaliates with a brake-check right now!
+      if (this._evaluateRetaliation(v, dt, playerPhysics, playerActions, timeSec)) return;
+
+      // After ~7s of tailgating, aggressively pass the Alphard so player can chase & retaliate!
+      if (v.phaseTimer > 7.0) {
         v.phase = 'pass';
         v.phaseTimer = 0;
         v.passSide = playerPhysics.lateral > 0 ? -1 : 1;
       }
     } else if (v.phase === 'pass') {
-      const passLat = THREE.MathUtils.clamp(playerPhysics.lateral + v.passSide * 3.4, -maxLat, maxLat);
-      v.lateral += (passLat - v.lateral) * Math.min(1, dt * 4.2);
-      const passSpd = Math.min(52, playerSpeed + 12.5);
-      v.speed += (passSpd - v.speed) * Math.min(1, dt * 3.5);
+      const passLat = THREE.MathUtils.clamp(playerPhysics.lateral + v.passSide * 3.2, -maxLat, maxLat);
+      v.lateral += (passLat - v.lateral) * Math.min(1, dt * 4.0);
+      // Pull ~30m ahead at a catchable speed (~120-165 km/h) so player can chase & counter-tailgate them!
+      const ahead = -gap;
+      const cruiseCap = Math.min(48, Math.max(30, playerSpeed + (ahead < 28 ? 11 : -2)));
+      v.speed += (cruiseCap - v.speed) * Math.min(1, dt * 3.0);
 
-      if (gap < -55 || v.phaseTimer > 7.5) {
-        // Reset back behind for next encounter later along the route
-        v.s = Math.max(12, playerPhysics.s - 95);
+      if (this._evaluateRetaliation(v, dt, playerPhysics, playerActions, timeSec)) return;
+
+      if (v.phaseTimer > 14.0 && v.panicLevel < 0.1) {
+        v.s = Math.max(12, playerPhysics.s - 85);
         v.phase = 'approach';
         v.phaseTimer = 0;
+        v.provoked = false;
       }
     }
 
-    // Never physically clip through the rear of the player's Alphard
     if (gap > 0 && gap < 6.4 && Math.abs(v.lateral - playerPhysics.lateral) < 1.9) {
       v.s = playerPhysics.s - 6.4;
       v.speed = Math.min(v.speed, playerPhysics.vLong);
@@ -242,9 +340,9 @@ export class TrafficManager {
     v.s += v.speed * dt;
     if (v.s > this.spline.totalLength - 40) v.s = 20;
 
-    // Apply blazing high-beam visual & mirror flash!
     if (v.hlMat) v.hlMat.emissiveIntensity = flashAmt > 0.5 ? 24.0 : 9.0;
     if (v.beamLight) {
+      v.beamLight.color.setHex(0xf5f8ff);
       v.beamLight.intensity = flashAmt > 0.5 ? 65.0 : 12.0;
       v.beamLight.visible = gap > 3 && gap < 38;
     }
@@ -255,39 +353,44 @@ export class TrafficManager {
     }
   }
 
-  _updateFrontAggressor(v, dt, playerPhysics, audioEngine, timeSec) {
+  _updateFrontAggressor(v, dt, playerPhysics, audioEngine, timeSec, playerActions) {
+    if (v.phase === 'yielded') {
+      this._updateYieldedState(v, dt, playerPhysics, timeSec);
+      return;
+    }
+
     const f = this.spline.getFrameAt(v.s);
     const maxLat = f.halfWidth - 1.25;
-    const aheadDist = v.s - playerPhysics.s; // positive = aggressor is AHEAD of player
+    const aheadDist = v.s - playerPhysics.s;
     v.phaseTimer += dt;
     v.weavePhase += dt * 3.2;
 
-    // Keep within active encounter zone if player teleports or leaves them behind
     if (aheadDist < -90 || aheadDist > 340) {
       v.s = Math.min(this.spline.totalLength - 180, playerPhysics.s + 135);
       v.lateral = THREE.MathUtils.clamp(playerPhysics.lateral > 0 ? -2.2 : 2.2, -maxLat, maxLat);
       v.speed = Math.max(16, playerPhysics.vLong + 2);
       v.phase = 'stalk';
       v.phaseTimer = 0;
+      v.provoked = false;
+      v.panicLevel = 0;
     }
 
     let brakeBlaze = 0;
     const playerSpeed = Math.max(10, playerPhysics.vLong);
 
     if (v.phase === 'stalk') {
-      // Hold slightly ahead in adjacent lane until player closes within 28m
       const side = playerPhysics.lateral >= 0 ? -1 : 1;
       const waitLat = THREE.MathUtils.clamp(playerPhysics.lateral + side * 3.3, -maxLat, maxLat);
       v.lateral += (waitLat - v.lateral) * Math.min(1, dt * 2.5);
       const targetSpd = aheadDist > 42 ? Math.max(14, playerSpeed - 4.5) : playerSpeed + 1.5;
       v.speed += (targetSpd - v.speed) * Math.min(1, dt * 2.5);
 
-      if (aheadDist > 12 && aheadDist < 28 && playerSpeed > 12) {
+      if (aheadDist > 12 && aheadDist < 30 && playerSpeed > 12) {
         v.phase = 'cut_in';
         v.phaseTimer = 0;
+        v.provoked = true; // Provoked -> player/Auto-Drive can retaliate!
       }
     } else if (v.phase === 'cut_in') {
-      // Sharp aggressive swerve right in front of Alphard's nose!
       const targetLat = THREE.MathUtils.clamp(playerPhysics.lateral, -maxLat, maxLat);
       v.lateral += (targetLat - v.lateral) * Math.min(1, dt * 5.8);
       v.speed += (playerSpeed + 0.5 - v.speed) * Math.min(1, dt * 4.0);
@@ -297,36 +400,38 @@ export class TrafficManager {
         v.phaseTimer = 0;
       }
     } else if (v.phase === 'brake_check') {
-      // Slam brakes (ブレーキ煽り!) & weave slightly to intimidate/block!
       const weave = Math.sin(v.weavePhase) * 0.45;
       const targetLat = THREE.MathUtils.clamp(playerPhysics.lateral + weave, -maxLat, maxLat);
       v.lateral += (targetLat - v.lateral) * Math.min(1, dt * 4.0);
 
-      // Pulse hard brake-check drops for ~4.2 seconds (never coming to dead stop on highway!)
       const brakePulse = v.phaseTimer < 1.3 || (v.phaseTimer > 2.2 && v.phaseTimer < 3.4);
       if (brakePulse && aheadDist > 8.5) {
         brakeBlaze = 1.0;
-        const slowTarget = Math.max(11.0, playerSpeed * 0.62);
+        const slowTarget = Math.max(12.0, playerSpeed * 0.65);
         v.speed += (slowTarget - v.speed) * Math.min(1, dt * 5.5);
       } else {
         v.speed += (playerSpeed + 1.5 - v.speed) * Math.min(1, dt * 3.0);
       }
 
-      if (v.phaseTimer > 5.0 || aheadDist < -10) {
+      if (this._evaluateRetaliation(v, dt, playerPhysics, playerActions, timeSec)) return;
+
+      if (v.phaseTimer > 5.2 || aheadDist < -10) {
         v.phase = 'flee';
         v.phaseTimer = 0;
       }
     } else if (v.phase === 'flee') {
-      // Floor it away into another lane before cycling again further down the expressway!
-      const fleeSpd = Math.min(48, playerSpeed + 11.0);
-      v.speed += (fleeSpd - v.speed) * Math.min(1, dt * 2.8);
-      if (v.phaseTimer > 8.0 || aheadDist > 165) {
+      // Runs ahead at catchable speed (~130-165 km/h) so player can chase & retaliate!
+      const fleeSpd = Math.min(46, Math.max(30, playerSpeed + (aheadDist < 32 ? 8 : -2)));
+      v.speed += (fleeSpd - v.speed) * Math.min(1, dt * 2.5);
+      if (this._evaluateRetaliation(v, dt, playerPhysics, playerActions, timeSec)) return;
+
+      if (v.phaseTimer > 14.0 && v.panicLevel < 0.1) {
         v.phase = 'stalk';
         v.phaseTimer = 0;
+        v.provoked = false;
       }
     }
 
-    // Prevent harsh overlap if player is right on their bumper
     if (aheadDist > 0 && aheadDist < 6.4 && Math.abs(v.lateral - playerPhysics.lateral) < 1.9) {
       v.s = playerPhysics.s + 6.4;
       v.speed = Math.max(v.speed, playerPhysics.vLong * 0.92);
@@ -337,25 +442,30 @@ export class TrafficManager {
 
     if (v.tlMat) v.tlMat.emissiveIntensity = brakeBlaze > 0.5 ? 20.0 : 6.0;
     if (v.beamLight) {
+      v.beamLight.color.setHex(0xff1a12);
       v.beamLight.intensity = brakeBlaze > 0.5 ? 36.0 : 0.0;
       v.beamLight.visible = brakeBlaze > 0.5 && aheadDist > 4 && aheadDist < 34;
     }
 
-    if ((v.phase === 'cut_in' || v.phase === 'brake_check') && aheadDist > 4 && aheadDist < 32) {
+    if ((v.phase === 'cut_in' || v.phase === 'brake_check') && aheadDist > 4 && aheadDist < 32 && this.activeAlert !== 'retaliating') {
       this.activeAlert = 'front';
       this.frontBrakeGlowIntensity = Math.max(this.frontBrakeGlowIntensity, brakeBlaze);
     }
   }
 
-  update(dt, playerPhysics, audioEngine, timeSec = 0) {
+  update(dt, playerPhysics, audioEngine, timeSec = 0, playerActions = { flashing: false, honking: false }) {
     const rotMat = new THREE.Matrix4();
 
-    // Reset per-frame aggressor telemetry
     this.tailgateFlashIntensity = 0;
     this.frontBrakeGlowIntensity = 0;
     this.activeAlert = null;
+    this.retaliationTarget = null;
+    this.retaliationProgress = 0;
 
-    // Sort normal vehicles by arc-length s for smooth car-following speed adaptation
+    if (this.retaliatedToastTimer > 0) {
+      this.retaliatedToastTimer = Math.max(0, this.retaliatedToastTimer - dt);
+    }
+
     const normals = this.vehicles.filter((v) => v.role === 'normal');
     normals.sort((a, b) => a.s - b.s);
 
@@ -368,20 +478,15 @@ export class TrafficManager {
       v.lateral += (targetLat - v.lateral) * Math.min(1, dt * 2.5);
 
       let targetSpd = v.desiredSpeed;
-      if (v.s > 5950 && v.s < 7460) {
-        targetSpd = Math.min(targetSpd, 13.5);
-      } else if (v.s > 2550 && v.s < 3120) {
-        targetSpd = Math.min(targetSpd, 19.5);
-      }
+      if (v.s > 5950 && v.s < 7460) targetSpd = Math.min(targetSpd, 13.5);
+      else if (v.s > 2550 && v.s < 3120) targetSpd = Math.min(targetSpd, 19.5);
 
       for (let j = i + 1; j < normals.length; j++) {
         const ahead = normals[j];
         const gap = ahead.s - v.s;
         if (gap > 55) break;
         if (Math.abs(ahead.lateral - v.lateral) < 2.2) {
-          if (gap < 28) {
-            targetSpd = Math.min(targetSpd, ahead.speed * Math.max(0.3, (gap - 8) / 20));
-          }
+          if (gap < 28) targetSpd = Math.min(targetSpd, ahead.speed * Math.max(0.3, (gap - 8) / 20));
           break;
         }
       }
@@ -404,16 +509,14 @@ export class TrafficManager {
       }
     }
 
-    // Update Aggressive Road-Rage Drivers (Rear Tailgater & Front Cut-In Brake-Checker!)
     for (let i = 0; i < this.vehicles.length; i++) {
       const v = this.vehicles[i];
       if (v.role === 'aggressor_rear') {
-        this._updateRearAggressor(v, dt, playerPhysics, audioEngine, timeSec);
+        this._updateRearAggressor(v, dt, playerPhysics, audioEngine, timeSec, playerActions);
       } else if (v.role === 'aggressor_front') {
-        this._updateFrontAggressor(v, dt, playerPhysics, audioEngine, timeSec);
+        this._updateFrontAggressor(v, dt, playerPhysics, audioEngine, timeSec, playerActions);
       }
 
-      // Place vehicle on banked 3D road deck
       const nf = this.spline.getFrameAt(v.s);
       v.mesh.position.copy(nf.position).addScaledVector(nf.right, v.lateral);
       rotMat.makeBasis(nf.right, nf.up, nf.tangent.clone().negate());
@@ -424,7 +527,6 @@ export class TrafficManager {
         v.wheels[w].rotation.x = -v.wheelSpin;
       }
 
-      // Close overtake Doppler air whoosh trigger
       v.whooshCooldown = Math.max(0, v.whooshCooldown - dt);
       const dsPlayer = Math.abs(v.s - playerPhysics.s);
       const dlPlayer = Math.abs(v.lateral - playerPhysics.lateral);
@@ -433,6 +535,10 @@ export class TrafficManager {
         v.whooshCooldown = 2.4;
         if (audioEngine) audioEngine.triggerPassingWhoosh(relSpeed, nf.tunnelFactor);
       }
+    }
+
+    if (this.retaliatedToastTimer > 0) {
+      this.activeAlert = 'retaliated';
     }
   }
 }

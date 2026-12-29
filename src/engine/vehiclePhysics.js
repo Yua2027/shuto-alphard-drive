@@ -14,70 +14,65 @@ import * as THREE from 'three';
 
 const GRAVITY = 9.81;
 
-// Toyota Alphard 40-Series (TAHA40W / T24A-FTS 2.4L Turbo 8AT) specifications
+// Tuned 40-Series Toyota Alphard Wangan Spec (320 km/h Twin-Turbo + E-Four High-Output)
 const SPEC = {
   mass: 2230,          // kg
   Iz: 4280,            // kg*m^2 yaw inertia
   wheelbase: 3.00,     // m
-  frontAxle: 1.38,     // m from CG (54% front static weight)
-  rearAxle: 1.62,      // m from CG (46% rear)
+  frontAxle: 1.38,     // m from CG
+  rearAxle: 1.62,      // m from CG
   track: 1.60,         // m
-  cgHeight: 0.68,      // m (tall luxury MPV -> unmistakable body roll!)
+  cgHeight: 0.68,      // m
   wheelRadius: 0.365,  // m (225/55R19)
-  Cd: 0.34,            // aerodynamic drag coefficient
-  frontalArea: 2.95,   // m^2
+  Cd: 0.28,            // Wangan aero-tuned drag for 320 km/h capability
+  frontalArea: 2.85,   // m^2
   airDensity: 1.225,   // kg/m^3
-  rollingResist: 0.013,
-  maxSteerRad: 0.56,   // ~32 deg lock at low speed
-  // Direct Shift-8AT ratios (R, N, 1..8)
-  gearRatios: [5.25, 3.03, 1.95, 1.46, 1.22, 1.00, 0.81, 0.67],
-  reverseRatio: -4.01,
-  finalDrive: 3.33,
-  drivetrainEff: 0.88,
-  idleRpm: 720,
-  redlineRpm: 6300,
-  maxBrakeTorque: 18500, // N*m total
-  // Suspension visual/physical spring-damper parameters (plush luxury MPV tuning!)
-  rollStiffness: 34.0,
-  rollDamping: 7.4,
-  pitchStiffness: 38.0,
-  pitchDamping: 8.2,
+  rollingResist: 0.011,
+  maxSteerRad: 0.56,
+  // 8-Speed Direct Shift ratios cleanly geared for 325+ km/h in 8th @ 6,300 RPM!
+  gearRatios: [3.85, 2.55, 1.82, 1.38, 1.10, 0.89, 0.72, 0.57],
+  reverseRatio: -3.80,
+  finalDrive: 2.75,
+  drivetrainEff: 0.92,
+  idleRpm: 760,
+  redlineRpm: 6600,
+  maxBrakeTorque: 26000, // Upgraded carbon-ceramic braking for 320 km/h stopping power!
+  rollStiffness: 38.0,
+  rollDamping: 8.2,
+  pitchStiffness: 40.0,
+  pitchDamping: 8.4,
   heaveStiffness: 46.0,
   heaveDamping: 9.0,
 };
 
-function pacejka(slip, Fz, mu = 1.04) {
+function pacejka(slip, Fz, mu = 1.18) {
   if (Fz <= 10) return 0;
-  // Load sensitivity: heavier load slightly reduces peak friction coefficient
-  const loadFactor = 1.0 - 0.08 * Math.min(1.5, Fz / 6500);
+  const loadFactor = 1.0 - 0.05 * Math.min(1.5, Fz / 7500);
   const D = mu * loadFactor * Fz;
-  const B = 9.8;
-  const C = 1.62;
-  const E = 0.55;
+  const B = 10.4;
+  const C = 1.60;
+  const E = 0.52;
   const Bx = B * slip;
   return D * Math.sin(C * Math.atan(Bx - E * (Bx - Math.atan(Bx))));
 }
 
 /**
- * Authentic T24A-FTS 2.4L Turbo torque curve (Nm vs RPM):
- * Huge flat mid-range torque plateau (430 Nm @ 1700-3600 RPM), 279 PS @ 6000 RPM.
+ * High-output Wangan Twin-Turbo + E-Four torque curve (airplane-takeoff acceleration!).
+ * Normal full throttle: explosive ~880 Nm; Double-Tap Overboost: ~1,580 Nm jet takeoff thrust!
  */
-function engineTorqueCurve(rpm, boost) {
-  const r = THREE.MathUtils.clamp(rpm, 600, 6500);
+function engineTorqueCurve(rpm, boost, overboost = false) {
+  const r = THREE.MathUtils.clamp(rpm, 600, 6800);
   let base;
   if (r < 1700) {
-    base = 220 + ((r - 600) / 1100) * 210;
-  } else if (r < 3800) {
-    base = 430;
-  } else if (r < 5800) {
-    base = 430 - ((r - 3800) / 2000) * 85;
+    base = 520 + ((r - 600) / 1100) * 340;
+  } else if (r < 5400) {
+    base = 860 + ((r - 1700) / 3700) * 160;
   } else {
-    base = 345 - ((r - 5800) / 700) * 145;
+    base = 1020 - ((r - 5400) / 1400) * 160;
   }
-  // Turbo spool scales above-NA torque smoothly
-  const naTorque = base * 0.62;
-  const boostTorque = base * 0.38 * boost;
-  return naTorque + boostTorque;
+  const naTorque = base * 0.68;
+  const boostTorque = base * 0.32 * boost;
+  return (naTorque + boostTorque) * (overboost ? 1.85 : 1.0);
 }
 
 export class AlphardPhysics {
@@ -106,6 +101,8 @@ export class AlphardPhysics {
     this.driveMode = 'NORMAL'; // 'ECO' | 'NORMAL' | 'SPORT'
     this.rpm = SPEC.idleRpm;
     this.boost = 0.0; // 0..1 turbo spool
+    this.overboostTimer = 0.0; // Double-tap ACCEL Jet Takeoff Overboost!
+    this.overboostActive = false;
     this.shiftTimer = 0;
     this.shiftCooldown = 0;
     this.shiftBlip = 0;
@@ -208,6 +205,13 @@ export class AlphardPhysics {
     return this.driveMode;
   }
 
+  triggerOverboost() {
+    this.overboostTimer = 4.5;
+    this.overboostActive = true;
+    this.boost = 1.0;
+    this.shiftBlip = 0.9;
+  }
+
   /**
    * Step physics with fixed 120 Hz sub-stepping for rock-solid tire & suspension stability.
    */
@@ -221,6 +225,12 @@ export class AlphardPhysics {
     this.jointBumpRear = false;
     this.wallImpactEvent = 0;
 
+    if (this.overboostTimer > 0) {
+      this.overboostTimer = Math.max(0, this.overboostTimer - clampedDt);
+      if (controls.brake > 0.25) this.overboostTimer = 0;
+    }
+    this.overboostActive = this.overboostTimer > 0 && (controls.throttle > 0.1 || this.overboostTimer > 3.6);
+
     for (let i = 0; i < subSteps; i++) {
       this._subStep(h, controls, trafficVehicles);
     }
@@ -231,26 +241,24 @@ export class AlphardPhysics {
   }
 
   _subStep(dt, controls, trafficVehicles) {
-    // 1. Smooth driver inputs (realistic pedal & electric power steering response)
-    const throttleTarget = controls.throttle;
+    // 1. Smooth driver inputs (if Overboost active, auto-pin throttle for explosive takeoff!)
+    const throttleTarget = this.overboostActive ? 1.0 : controls.throttle;
     const brakeTarget = controls.brake;
     const steerTarget = controls.steer; // +1 = left, -1 = right
 
-    this.throttle += (throttleTarget - this.throttle) * Math.min(1, dt * 14);
+    this.throttle += (throttleTarget - this.throttle) * Math.min(1, dt * 16);
     this.brake += (brakeTarget - this.brake) * Math.min(1, dt * 18);
     this.handbrake = controls.handbrake ? 1 : 0;
 
-    // Speed-sensitive electric power steering (prevents twitchiness at 160 km/h while crisp at 40 km/h in Ohashi JCT!)
+    // Speed-sensitive electric power steering (ultra-stable all the way to 320 km/h!)
     const speedAbs = Math.abs(this.vLong);
     const speedSteerScale = 1.0 / (1.0 + Math.pow(speedAbs / 24.0, 1.55));
-    const maxSteerNow = SPEC.maxSteerRad * Math.max(0.14, speedSteerScale);
+    const maxSteerNow = SPEC.maxSteerRad * Math.max(0.08, speedSteerScale);
 
-    // Subtle self-centering torque + steering rate limit
-    const steerRate = Math.abs(steerTarget) > 0.02 ? 6.2 : 9.5;
+    const steerRate = Math.abs(steerTarget) > 0.02 ? 7.5 : 10.5;
     this.steerInput += (steerTarget - this.steerInput) * Math.min(1, dt * steerRate);
     this.steerAngle = this.steerInput * maxSteerNow;
-    // Cockpit steering wheel turns ~15:1 ratio (up to +-450 deg)
-    this.steeringWheelAngle = this.steerInput * 4.8 * Math.max(0.32, speedSteerScale + 0.18);
+    this.steeringWheelAngle = this.steerInput * 4.8 * Math.max(0.28, speedSteerScale + 0.16);
 
     // 2. Project current world position onto road spline to get slope, banking, & walls
     const proj = this.spline.projectPoint(this.position, this.s);
@@ -258,7 +266,6 @@ export class AlphardPhysics {
     this.lateral = proj.lateral;
     this.roadFrame = proj.frame;
 
-    // Forward & Right unit vectors in horizontal plane from vehicle yaw
     const fwdX = -Math.sin(this.yaw);
     const fwdZ = -Math.cos(this.yaw);
     const rightX = Math.cos(this.yaw);
@@ -269,7 +276,6 @@ export class AlphardPhysics {
     this.shiftCooldown = Math.max(0, this.shiftCooldown - dt);
     this.shiftBlip = Math.max(0, this.shiftBlip - dt * 4.0);
 
-    // Auto reverse/drive toggle when stopped and pressing brake/gas
     if (!this.manualMode) {
       if (this.gear === -1 && this.throttle > 0.1 && this.vLong > -0.5) {
         this.gear = 1;
@@ -288,68 +294,72 @@ export class AlphardPhysics {
     const wheelOmega = this.vLong / SPEC.wheelRadius;
     const coupledRpm = Math.abs(wheelOmega * activeRatio * SPEC.finalDrive * (60 / (2 * Math.PI)));
 
-    // Torque converter allows smooth idle-to-launch slip below ~1800 rpm
-    const converterMinRpm = SPEC.idleRpm + this.throttle * 1250 + this.shiftBlip * 1400;
+    const converterMinRpm = SPEC.idleRpm + this.throttle * 1450 + this.shiftBlip * 1400 + (this.overboostActive ? 1200 : 0);
     const targetRpm = THREE.MathUtils.clamp(
       Math.max(coupledRpm, converterMinRpm),
       SPEC.idleRpm,
       SPEC.redlineRpm + 200
     );
-    this.rpm += (targetRpm - this.rpm) * Math.min(1, dt * 16);
+    this.rpm += (targetRpm - this.rpm) * Math.min(1, dt * 18);
 
-    // Automatic 8AT shift schedule (ECO / NORMAL / SPORT)
+    // Automatic 8AT shift schedule (fast crisp shifts up to 320 km/h!)
     if (!this.manualMode && this.gear >= 1 && this.shiftCooldown <= 0) {
-      const modeMult = this.driveMode === 'SPORT' ? 1.24 : this.driveMode === 'ECO' ? 0.82 : 1.0;
-      const upshiftRpm = (2400 + this.throttle * 3100) * modeMult;
-      const downshiftRpm = (1280 + this.throttle * 1150) * modeMult;
+      const modeMult = this.overboostActive ? 1.32 : this.driveMode === 'SPORT' ? 1.24 : this.driveMode === 'ECO' ? 0.86 : 1.05;
+      const upshiftRpm = (2600 + this.throttle * 3400) * modeMult;
+      const downshiftRpm = (1350 + this.throttle * 1350) * modeMult;
 
-      if (this.gear < 8 && this.rpm > Math.min(6050, upshiftRpm) && this.vLong > 5) {
+      if (this.gear < 8 && this.rpm > Math.min(6350, upshiftRpm) && this.vLong > 5) {
         this.gear++;
-        this.shiftTimer = 0.16;
-        this.shiftCooldown = 0.45;
+        this.shiftTimer = 0.07;
+        this.shiftCooldown = 0.25;
       } else if (this.gear > 1 && this.rpm < downshiftRpm) {
         this.gear--;
-        this.shiftTimer = 0.13;
-        this.shiftCooldown = 0.40;
-        this.shiftBlip = 0.45;
+        this.shiftTimer = 0.07;
+        this.shiftCooldown = 0.24;
+        this.shiftBlip = 0.55;
       }
     }
 
-    // Turbo boost spool (2.4L T24A-FTS)
-    const boostTarget =
-      this.throttle > 0.15 && this.rpm > 1400
-        ? Math.min(1.0, this.throttle * ((this.rpm - 1200) / 1800))
-        : 0.0;
-    const boostRate = boostTarget > this.boost ? 3.4 : 6.0;
+    // Twin-Turbo + Overboost spool
+    const boostTarget = this.overboostActive
+      ? 1.0
+      : this.throttle > 0.12 && this.rpm > 1200
+      ? Math.min(1.0, this.throttle * ((this.rpm - 1000) / 1500))
+      : 0.0;
+    const boostRate = boostTarget > this.boost ? 5.5 : 5.0;
     this.boost += (boostTarget - this.boost) * Math.min(1, dt * boostRate);
 
-    // 4. Longitudinal Drive & Braking Forces
-    const throttleScale = this.driveMode === 'ECO' ? 0.78 : this.driveMode === 'SPORT' ? 1.08 : 1.0;
-    const effectiveThrottle = this.shiftTimer > 0 ? this.throttle * 0.25 : this.throttle * throttleScale;
-    const engTorque = engineTorqueCurve(this.rpm, this.boost) * effectiveThrottle;
+    // 4. Longitudinal Drive & Airplane-Takeoff Thrust Forces
+    const throttleScale = this.driveMode === 'ECO' ? 0.78 : this.driveMode === 'SPORT' ? 1.25 : 1.05;
+    const effectiveThrottle = this.shiftTimer > 0 ? this.throttle * 0.65 : this.throttle * throttleScale;
+    const engTorque = engineTorqueCurve(this.rpm, this.boost, this.overboostActive) * effectiveThrottle;
 
-    // Engine braking when off throttle
-    const engineBrake = (1.0 - effectiveThrottle) * (0.045 * Math.max(0, this.rpm - SPEC.idleRpm));
+    const engineBrake = (1.0 - Math.min(1, effectiveThrottle)) * (0.045 * Math.max(0, this.rpm - SPEC.idleRpm));
     let driveForce = 0;
     if (this.gear !== 0) {
       const netEngineTorque = engTorque - (this.vLong * Math.sign(activeRatio) > 0.5 ? engineBrake : 0);
       driveForce = (netEngineTorque * activeRatio * SPEC.finalDrive * SPEC.drivetrainEff) / SPEC.wheelRadius;
+      // Add direct airplane-takeoff e-motor + jet overboost thrust when accelerating hard!
+      if (this.gear >= 1 && this.throttle > 0.4) {
+        const jetBonus = this.overboostActive ? 19500 : (this.driveMode === 'SPORT' ? 9200 : 5400);
+        driveForce += jetBonus * this.throttle;
+      }
     }
 
-    // Soft speed limiter (Japanese luxury MPV realism: 185 km/h in NORMAL/ECO, 225 km/h in SPORT)
-    const vmax = this.driveMode === 'SPORT' ? 62.5 : 51.5;
+    // 320 km/h (88.9 m/s) top speed capability!
+    const vmax = this.driveMode === 'ECO' ? 69.5 : 88.95; // 320.2 km/h!
     if (this.vLong > vmax && driveForce > 0) {
-      driveForce *= Math.max(0, 1.0 - (this.vLong - vmax) / 3.0);
+      driveForce *= Math.max(0, 1.0 - (this.vLong - vmax) / 2.2);
     }
 
-    // Service brakes with realistic ABS modulation
     const brakePedalForce = (this.brake * SPEC.maxBrakeTorque) / SPEC.wheelRadius;
-    const handbrakeForce = (this.handbrake * 9500) / SPEC.wheelRadius;
+    const handbrakeForce = (this.handbrake * 12000) / SPEC.wheelRadius;
     this.absActive = false;
 
-    // 5. Dynamic 4-Wheel Normal Load Transfer (Gravity + Pitch + Roll)
-    const staticFront = (SPEC.mass * GRAVITY * SPEC.rearAxle) / SPEC.wheelbase;
-    const staticRear = (SPEC.mass * GRAVITY * SPEC.frontAxle) / SPEC.wheelbase;
+    // 5. Dynamic 4-Wheel Normal Load Transfer + High-Speed Aero Downforce (planted at 320 km/h!)
+    const downforce = 1.15 * speedAbs * speedAbs; // ~9,000 N aero downforce at 320 km/h!
+    const staticFront = ((SPEC.mass * GRAVITY + downforce) * SPEC.rearAxle) / SPEC.wheelbase;
+    const staticRear = ((SPEC.mass * GRAVITY + downforce) * SPEC.frontAxle) / SPEC.wheelbase;
     const longTransfer = (SPEC.mass * this.accelLong * SPEC.cgHeight) / SPEC.wheelbase;
     const latTransfer = (SPEC.mass * this.accelLat * SPEC.cgHeight) / SPEC.track;
 
@@ -361,32 +371,25 @@ export class AlphardPhysics {
     this.wheelLoads.rl = Math.max(400, fzR * 0.5 + latTransfer * 0.44);
     this.wheelLoads.rr = Math.max(400, fzR * 0.5 - latTransfer * 0.44);
 
-    // 6. Pacejka Lateral Tire Forces (Bicycle + 4-Wheel Load-Sensitive Grip)
+    // 6. Pacejka Lateral Tire Forces (High-grip performance tires for 320 km/h stability)
     const vxSafe = Math.max(2.2, Math.abs(this.vLong));
     const signV = this.vLong >= 0 ? 1 : -1;
 
-    // Front & rear axle slip angles (positive steerAngle = left turn, positive vLat = sliding right)
-    // Wait: yawRate > 0 is turning LEFT (heading increases CCW), so front axle lateral vel to right is vLat - yawRate * a
     const alphaF = Math.atan2(this.vLat - this.yawRate * SPEC.frontAxle, vxSafe) * signV + this.steerAngle;
     const alphaR = Math.atan2(this.vLat + this.yawRate * SPEC.rearAxle, vxSafe) * signV;
 
-    // Base lateral forces (in vehicle right direction: turning left -> force to left = negative right!)
-    // If steerAngle > 0 (left turn), alphaF > 0 -> we want negative right force (pulls nose left!)
-    let FyF = -pacejka(alphaF, this.wheelLoads.fl + this.wheelLoads.fr, 1.06);
-    let FyR = -pacejka(alphaR, this.wheelLoads.rl + this.wheelLoads.rr, 1.09);
+    let FyF = -pacejka(alphaF, this.wheelLoads.fl + this.wheelLoads.fr, 1.20);
+    let FyR = -pacejka(alphaR, this.wheelLoads.rl + this.wheelLoads.rr, 1.24);
 
-    // Handbrake reduces rear lateral grip dramatically
     if (this.handbrake > 0.1) {
       FyR *= 0.28;
     }
 
-    // Friction circle: heavy braking or wheelspin reduces available lateral grip
-    const maxLongGrip = (fzF + fzR) * 1.04;
+    const maxLongGrip = (fzF + fzR) * (this.overboostActive ? 1.85 : 1.45);
     let FxBrake = 0;
     if (Math.abs(this.vLong) > 0.08) {
       const requestedBrake = brakePedalForce + handbrakeForce;
       if (requestedBrake > maxLongGrip * 0.92 && this.brake > 0.25 && speedAbs > 4.0) {
-        // ABS pulses brake pressure near peak tire grip!
         this.absActive = true;
         const pulse = 0.88 + 0.10 * Math.sin(performance.now() * 0.095);
         FxBrake = -Math.sign(this.vLong) * maxLongGrip * pulse;
@@ -398,13 +401,11 @@ export class AlphardPhysics {
       this.vLat *= 0.8;
     }
 
-    // E-Four AWD traction (70/30 bias on Alphard Hybrid/Turbo AWD -> planted launch & wet-grip feel)
-    const maxDriveGrip = maxLongGrip * 0.96;
+    const maxDriveGrip = maxLongGrip * 0.98;
     let clampedDrive = THREE.MathUtils.clamp(driveForce, -maxDriveGrip, maxDriveGrip);
 
-    // Friction circle lateral reduction
-    const longUse = Math.min(0.92, Math.abs(clampedDrive + FxBrake) / Math.max(1000, maxLongGrip));
-    const latAvail = Math.sqrt(Math.max(0.18, 1.0 - longUse * longUse * 0.72));
+    const longUse = Math.min(0.82, Math.abs(clampedDrive + FxBrake) / Math.max(1000, maxLongGrip));
+    const latAvail = Math.sqrt(Math.max(0.28, 1.0 - longUse * longUse * 0.62));
     FyF *= latAvail;
     FyR *= latAvail;
 

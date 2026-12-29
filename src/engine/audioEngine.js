@@ -451,9 +451,10 @@ export class ShutoAudioEngine {
     const engVol = (0.19 + load * 0.20 + (physics.rpm / 6300) * 0.14) * cabinMuffle;
     this.engineGain.gain.setTargetAtTime(engVol, now, 0.04);
 
-    // Turbo spool whistle
-    this.turboOsc.frequency.setTargetAtTime(1950 + physics.boost * 2400, now, 0.05);
-    this.turboGain.gain.setTargetAtTime(physics.boost * 0.028 * (isCockpit ? 0.6 : 1.0), now, 0.06);
+    // Turbo / Jet Overboost spool scream!
+    const jetMult = physics.overboostActive ? 1.85 : 1.0;
+    this.turboOsc.frequency.setTargetAtTime(1950 + physics.boost * 2600 + (physics.overboostActive ? 1200 : 0), now, 0.04);
+    this.turboGain.gain.setTargetAtTime(physics.boost * 0.032 * jetMult * (isCockpit ? 0.65 : 1.0), now, 0.05);
 
     // 3. Asphalt Road Roll & Wind Shear
     const speedNorm = Math.min(1.5, speedKmh / 140);
