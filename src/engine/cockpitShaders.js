@@ -16,6 +16,7 @@ export function createBokehMirrorMaterial() {
       uTunnel: { value: 0 },
       uSpiral: { value: 0 },
       uNightMix: { value: 1.0 },
+      uTailgateFlash: { value: 0.0 },
     },
     side: THREE.DoubleSide,
     vertexShader: /* glsl */ `
@@ -32,6 +33,7 @@ export function createBokehMirrorMaterial() {
       uniform float uTunnel;
       uniform float uSpiral;
       uniform float uNightMix;
+      uniform float uTailgateFlash;
       varying vec2 vUv;
 
       float bokehOrb(vec2 uv, vec2 center, float radius) {
@@ -73,15 +75,15 @@ export function createBokehMirrorMaterial() {
           col += lampColor * (orbL + orbR) * fade * (0.30 + 0.35 * uNightMix);
         }
 
-        // Trailing vehicle soft twin bokeh headlights shimmering in the rear lane!
+        // Trailing vehicle soft twin bokeh headlights + dazzling close high-beam パッシング flash!
         float carPhase = 0.5 + 0.5 * sin(uTime * 0.45);
-        float carX = 0.44 + 0.05 * sin(uTime * 0.28);
-        float carY = 0.45 - carPhase * 0.04;
-        float carSpread = 0.042 + carPhase * 0.025;
-        float carRad = 0.036 + carPhase * 0.018;
+        float carX = mix(0.44 + 0.05 * sin(uTime * 0.28), 0.50, uTailgateFlash);
+        float carY = mix(0.45 - carPhase * 0.04, 0.38, uTailgateFlash);
+        float carSpread = mix(0.042 + carPhase * 0.025, 0.145, uTailgateFlash);
+        float carRad = mix(0.036 + carPhase * 0.018, 0.14, uTailgateFlash);
         float hl = bokehOrb(uv, vec2(carX - carSpread, carY), carRad)
                  + bokehOrb(uv, vec2(carX + carSpread, carY), carRad);
-        col += vec3(0.85, 0.88, 0.96) * hl * (0.28 + 0.26 * uNightMix);
+        col += vec3(0.88, 0.92, 1.0) * hl * (0.28 + 0.26 * uNightMix + uTailgateFlash * 2.1);
 
         // Subtle mirror glass edge bevel darkening
         float edge = smoothstep(0.0, 0.08, uv.x) * smoothstep(1.0, 0.92, uv.x)

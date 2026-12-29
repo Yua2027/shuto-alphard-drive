@@ -335,6 +335,37 @@ export class ShutoAudioEngine {
   }
 
   /**
+   * Sharp impatient double-honk horn from rear tailgating aggressive vehicle!
+   */
+  triggerAggressorHorn(distance = 10) {
+    if (!this.initialized || this.muted) return;
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    const vol = Math.min(0.16, 0.22 / Math.max(1.2, distance * 0.16));
+
+    for (const [startOff, dur] of [[0.0, 0.16], [0.24, 0.30]]) {
+      for (const freq of [460, 580]) {
+        const osc = ctx.createOscillator();
+        osc.type = 'sawtooth';
+        osc.frequency.setValueAtTime(freq, now + startOff);
+        const filt = ctx.createBiquadFilter();
+        filt.type = 'lowpass';
+        filt.frequency.value = 1850;
+        const g = ctx.createGain();
+        g.gain.setValueAtTime(0.001, now + startOff);
+        g.gain.linearRampToValueAtTime(vol, now + startOff + 0.015);
+        g.gain.setValueAtTime(vol, now + startOff + dur - 0.03);
+        g.gain.exponentialRampToValueAtTime(0.001, now + startOff + dur);
+        osc.connect(filt).connect(g);
+        g.connect(this.dryBus);
+        g.connect(this.wetBus);
+        osc.start(now + startOff);
+        osc.stop(now + startOff + dur + 0.02);
+      }
+    }
+  }
+
+  /**
    * Crisp Toyota turn signal relay click.
    */
   _triggerBlinkerClick(high) {

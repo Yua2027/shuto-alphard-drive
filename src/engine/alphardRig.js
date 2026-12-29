@@ -254,7 +254,7 @@ export class AlphardRig {
    * Synchronizes the 3D Blender Alphard rig, bokeh mirrors, windshield glare,
    * and dynamic in-cabin streetlamp/tunnel/brake light sweeps with 120Hz physics!
    */
-  update(physics, timeSec, lightingPresetId, isCockpit = false, trafficVehicles = []) {
+  update(physics, timeSec, lightingPresetId, isCockpit = false, trafficVehicles = [], tailgateFlash = 0, frontBrakeGlow = 0) {
     const f = physics.roadFrame;
 
     // 1. Align root with 3D road deck surface normal + vehicle world yaw
@@ -300,7 +300,7 @@ export class AlphardRig {
       this.steeringWheel.rotation.set(0.32, 0, physics.steeringWheelAngle);
     }
 
-    // 5. Dynamic Automotive LED Lighting (calibrated for bloom threshold >= 0.98 — zero blowout!)
+    // 5. Dynamic Automotive LED Lighting
     const autoLights = physics.headlightsOn || f.tunnelFactor > 0.25 || lightingPresetId !== 'day';
     const hlIntensity = autoLights ? (physics.highBeam ? 135 : 86) : 0;
     const isDayOutside = lightingPresetId === 'day' && f.tunnelFactor < 0.25;
@@ -317,7 +317,6 @@ export class AlphardRig {
       this.mats.drl.emissiveIntensity = 3.2;
     }
     if (this.mats.tail) {
-      // Crisp ruby core that delicately blooms without washing out bumper!
       this.mats.tail.emissiveIntensity = autoLights ? 2.1 : 0.5;
     }
     if (this.mats.brake) {
@@ -336,7 +335,7 @@ export class AlphardRig {
     if (this.mats.turnL) this.mats.turnL.emissiveIntensity = leftOn ? 8.5 : 0.06;
     if (this.mats.turnR) this.mats.turnR.emissiveIntensity = rightOn ? 8.5 : 0.06;
 
-    // 6. Update Lightweight Procedural Bokeh Mirrors (L / R / Rearview)
+    // 6. Update Lightweight Procedural Bokeh Mirrors (with live rear high-beam flash!)
     const nightMix = lightingPresetId === 'night' ? 1.0 : lightingPresetId === 'dusk' ? 0.72 : 0.08;
     this.mirrorMat.uniforms.uTime.value = timeSec;
     this.mirrorMat.uniforms.uDistance.value = physics.s;
@@ -344,6 +343,7 @@ export class AlphardRig {
     this.mirrorMat.uniforms.uTunnel.value = f.tunnelFactor;
     this.mirrorMat.uniforms.uSpiral.value = f.isSpiral ? 1.0 : 0.0;
     this.mirrorMat.uniforms.uNightMix.value = nightMix;
+    this.mirrorMat.uniforms.uTailgateFlash.value = tailgateFlash;
 
     // 7. Dynamic In-Cabin Sweeping Light & Windshield Optical Glare!
     const inTunnel = f.tunnelFactor > 0.35;
@@ -351,7 +351,7 @@ export class AlphardRig {
     const lampPhase = ((physics.s % lampSpacing) + lampSpacing) % lampSpacing / lampSpacing;
     const sweepEnv = Math.pow(Math.sin(lampPhase * Math.PI), 2.2);
 
-    let leadRedFactor = 0.0;
+    let leadRedFactor = frontBrakeGlow;
     for (let i = 0; i < trafficVehicles.length; i++) {
       const tv = trafficVehicles[i];
       const gap = tv.s - physics.s;
@@ -363,25 +363,26 @@ export class AlphardRig {
     const sweepCol = new THREE.Color(
       inTunnel ? (f.isSpiral ? 0xffa640 : 0xfff0dc) : 0xffcb88
     );
-    if (leadRedFactor > 0.1) {
-      sweepCol.lerp(new THREE.Color(0xff3020), leadRedFactor * 0.55);
+    if (tailgateFlash > 0.4) {
+      sweepCol.setHex(0xe8f2ff); // Dazzling white flash from rear tailgater reflecting inside cabin!
+    } else if (leadRedFactor > 0.15) {
+      sweepCol.lerp(new THREE.Color(0xff2418), Math.min(0.85, leadRedFactor * 0.7));
     }
 
-    const sweepZ = THREE.MathUtils.lerp(-1.55, 0.25, lampPhase);
+    const sweepZ = tailgateFlash > 0.4 ? -0.35 : THREE.MathUtils.lerp(-1.55, 0.25, lampPhase);
     this.cabinSweepLight.position.set(0.22, 1.62, sweepZ);
     this.cabinSweepLight.color.copy(sweepCol);
 
     const activeDarkEnv = Math.max(f.tunnelFactor, nightMix);
     this.cabinSweepLight.intensity = isCockpit
-      ? (sweepEnv * 1.15 + leadRedFactor * 0.45) * activeDarkEnv
+      ? (sweepEnv * 1.15 + leadRedFactor * 0.75 + tailgateFlash * 1.6) * activeDarkEnv
       : 0.0;
     this.cabinSweepLight.visible = this.cabinSweepLight.intensity > 0.02;
     this.dashGlowLight.intensity = isCockpit ? 0.18 * activeDarkEnv : 0.0;
     this.dashGlowLight.visible = this.dashGlowLight.intensity > 0.01;
 
-    // Windshield micro-streak glare & dashboard top reflection
     this.windshieldMat.uniforms.uCockpitActive.value = isCockpit ? 1.0 : 0.0;
-    this.windshieldMat.uniforms.uLampGlare.value = (sweepEnv * 0.65 + leadRedFactor * 0.25) * activeDarkEnv;
+    this.windshieldMat.uniforms.uLampGlare.value = (sweepEnv * 0.65 + leadRedFactor * 0.45) * activeDarkEnv;
     this.windshieldMat.uniforms.uGlareColor.value.copy(sweepCol);
     this.windshieldMat.uniforms.uGlarePos.value.set(
       0.52 + Math.sin(physics.s * 0.03) * 0.14,

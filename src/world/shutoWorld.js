@@ -366,6 +366,9 @@ export class ShutoWorld {
 
     const tunMat = new THREE.MeshStandardMaterial({
       map: this.tunnelAlbedo,
+      emissiveMap: this.tunnelAlbedo,
+      emissive: new THREE.Color(0x2d2720), // Subtle indirect tunnel light bounce — eliminates pitch-black curve voids!
+      emissiveIntensity: 0.42,
       normalMap: this.tunnelNormal,
       normalScale: new THREE.Vector2(0.85, 0.85),
       roughnessMap: this.tunnelRough,
@@ -400,8 +403,8 @@ export class ShutoWorld {
 
     // --- Recessed Continuous Tunnel LED Strips (Yamate Cool-Warm White + Ohashi Spiral Amber Sodium!) ---
     const stripGeo = new THREE.BoxGeometry(0.24, 0.14, 5.2);
-    this.tunnelStripMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(2.2, 2.05, 1.75) });
-    this.spiralStripMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(2.4, 1.55, 0.55) });
+    this.tunnelStripMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.9, 1.8, 1.55) });
+    this.spiralStripMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(2.1, 1.35, 0.45) });
 
     const yamateMats = [];
     const spiralMats = [];
@@ -434,18 +437,22 @@ export class ShutoWorld {
 
     // --- Ohashi JCT Iconic Yellow/Black Reflective Chevron Guides Along Outer Spiral Wall! ---
     const chevTex = createChevronTexture();
-    const chevMat = new THREE.MeshBasicMaterial({ map: chevTex });
-    const chevGeo = new THREE.PlaneGeometry(2.8, 1.15);
+    const chevMat = new THREE.MeshBasicMaterial({
+      map: chevTex,
+      color: new THREE.Color(1.35, 1.25, 0.95),
+      side: THREE.DoubleSide,
+    });
+    const chevGeo = new THREE.PlaneGeometry(3.0, 1.22);
     const chevMatrices = [];
-    for (let s = 6040; s <= 7380; s += 22) {
+    for (let s = 6040; s <= 7380; s += 18) {
       const f = this.spline.getFrameAt(s);
-      // Outer wall of left-turning spiral is RIGHT wall (+right), facing inward (-right)
+      // Outer wall of left-turning spiral is RIGHT wall (+right); right-handed basis facing inward (-right):
+      // X = f.tangent, Y = f.up, Z = X x Y = +f.right (and DoubleSide ensures crisp visibility from both sides!)
       dummy.position
         .copy(f.position)
-        .addScaledVector(f.right, f.halfWidth + 0.12)
+        .addScaledVector(f.right, f.halfWidth + 0.02)
         .addScaledVector(f.up, 2.05);
-      // Face inward toward driver (normal = -right)
-      rotMat.makeBasis(f.tangent, f.up, f.right.clone().negate());
+      rotMat.makeBasis(f.tangent.clone().negate(), f.up, f.right.clone().negate());
       dummy.quaternion.setFromRotationMatrix(rotMat);
       dummy.scale.set(1, 1, 1);
       dummy.updateMatrix();

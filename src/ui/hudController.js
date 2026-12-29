@@ -36,9 +36,11 @@ export class HudController {
 
     this.elTurnL = document.getElementById('ind-turn-l');
     this.elTurnR = document.getElementById('ind-turn-r');
+    this.elIndLta = document.getElementById('ind-lta');
     this.elIndLights = document.getElementById('ind-lights');
     this.elIndAbs = document.getElementById('ind-abs');
     this.elIndVsc = document.getElementById('ind-vsc');
+    this.elAggAlert = document.getElementById('aggressor-alert');
 
     // Telemetry drawer elements
     this.elTelem = document.getElementById('telemetry-panel');
@@ -94,7 +96,7 @@ export class HudController {
     this.toastTimer = 3.8;
   }
 
-  update(dt, physics, timeSec, drivingStarted) {
+  update(dt, physics, timeSec, drivingStarted, autoSteer = false, traffic = null) {
     if (drivingStarted && !this.finishShown) {
       this.driveTime += dt;
       if (physics.speedKmh > this.maxSpeedKmh) this.maxSpeedKmh = physics.speedKmh;
@@ -113,7 +115,7 @@ export class HudController {
     }
     if (this.elRpmArc) {
       const rpmNorm = Math.max(0, Math.min(1, physics.rpm / 6800));
-      const arcLen = 251.2; // SVG circle dasharray length
+      const arcLen = 251.2;
       this.elRpmArc.style.strokeDashoffset = (arcLen * (1 - rpmNorm)).toFixed(1);
       this.elRpmArc.style.stroke = physics.rpm > 5600 ? '#ef4444' : '#38bdf8';
     }
@@ -165,13 +167,16 @@ export class HudController {
       this.elDistTotal.textContent = `${(physics.s / 1000).toFixed(2)} / ${(this.spline.totalLength / 1000).toFixed(1)} km`;
     }
 
-    // 3. Dashboard Warning & Signal Lamps
+    // 3. Dashboard Warning, LTA Auto-Steer, & Aggressive Vehicle Alert Banner
     const blinkOn = Math.floor(timeSec / 0.38) % 2 === 0;
     if (this.elTurnL) {
       this.elTurnL.classList.toggle('active', (physics.blinker === -1 || physics.blinker === 2) && blinkOn);
     }
     if (this.elTurnR) {
       this.elTurnR.classList.toggle('active', (physics.blinker === 1 || physics.blinker === 2) && blinkOn);
+    }
+    if (this.elIndLta) {
+      this.elIndLta.classList.toggle('active', autoSteer);
     }
     if (this.elIndLights) {
       this.elIndLights.classList.toggle('active', physics.headlightsOn || physics.roadFrame.tunnelFactor > 0.25);
@@ -182,6 +187,18 @@ export class HudController {
     if (this.elIndVsc) {
       this.elIndVsc.classList.toggle('warn', physics.vscActive || !physics.vscEnabled);
       this.elIndVsc.textContent = physics.vscEnabled ? 'VSC' : 'VSC OFF';
+    }
+    if (this.elAggAlert) {
+      const alertType = drivingStarted && traffic ? traffic.activeAlert : null;
+      if (alertType === 'rear') {
+        this.elAggAlert.textContent = '⚠ 後方車両 急接近・パッシング';
+        this.elAggAlert.classList.remove('hidden');
+      } else if (alertType === 'front') {
+        this.elAggAlert.textContent = '⚠ 前方車両 急割込み・ブレーキ注意';
+        this.elAggAlert.classList.remove('hidden');
+      } else {
+        this.elAggAlert.classList.add('hidden');
+      }
     }
 
     // 4. Live Physics Telemetry (G-Force + 4-Wheel Normal Load + Body Roll/Pitch)
@@ -211,8 +228,8 @@ export class HudController {
       setLoad(this.elLoadRR, physics.wheelLoads.rr);
     }
 
-    // 5. Live Rotating 2D Minimap Radar
-    this._drawMinimap(physics);
+    // 5. Live Rotating 2D Minimap Radar (with nearby traffic & red aggressor dots!)
+    this._drawMinimap(physics, traffic ? traffic.vehicles : []);
 
     // 6. Arrival Summary Modal at Shibuya Terminal (9,660m+)
     if (drivingStarted && !this.finishShown && physics.s >= 9660) {
@@ -230,7 +247,7 @@ export class HudController {
     }
   }
 
-  _drawMinimap(physics) {
+  _drawMinimap(physics, trafficVehicles = []) {
     if (!this.mapCtx || !this.mapCanvas) return;
     const ctx = this.mapCtx;
     const w = this.mapCanvas.width;
@@ -239,12 +256,11 @@ export class HudController {
 
     const cx = w * 0.5;
     const cy = h * 0.62;
-    const scale = 0.22; // pixels per meter (shows ~450m ahead!)
+    const scale = 0.22;
     const yaw = physics.yaw;
     const cosY = Math.cos(yaw);
     const sinY = Math.sin(yaw);
 
-    // Project world XZ into heading-up vehicle radar space
     const toScreen = (wx, wz) => {
       const dx = wx - physics.position.x;
       const dz = wz - physics.position.z;
@@ -253,7 +269,6 @@ export class HudController {
       return [cx + rx * scale, cy + rz * scale];
     };
 
-    // Draw road spline ribbon from s-140m to s+580m
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
 
@@ -275,11 +290,23 @@ export class HudController {
     ctx.lineWidth = 9;
     ctx.stroke();
 
-    // Highlight tunnel vs open expressway color
     const sec = this.spline.getSectionAt(physics.s);
     ctx.strokeStyle = sec.id === 'ohashi_jct' ? '#f59e0b' : sec.id === 'yamate' ? '#38bdf8' : '#34d399';
     ctx.lineWidth = 3.5;
     ctx.stroke();
+
+    // Draw nearby traffic (soft grey dots) & aggressive vehicles (vivid pulsing red dots!)
+    for (let i = 0; i < trafficVehicles.length; i++) {
+      const tv = trafficVehicles[i];
+      if (Math.abs(tv.s - physics.s) > 220) continue;
+      const [vx, vy] = toScreen(tv.mesh.position.x, tv.mesh.position.z);
+      if (vx < 2 || vx > w - 2 || vy < 2 || vy > h - 2) continue;
+      const isAgg = tv.role && tv.role.startsWith('aggressor');
+      ctx.fillStyle = isAgg ? '#ef4444' : 'rgba(203, 213, 225, 0.65)';
+      ctx.beginPath();
+      ctx.arc(vx, vy, isAgg ? 4.2 : 2.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
 
     // Player Alphard directional chevron
     ctx.fillStyle = '#ffffff';

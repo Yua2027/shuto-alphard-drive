@@ -787,11 +787,118 @@ kbd {
 .gas-btn { background: rgba(14, 165, 233, 0.45); }
 .brake-btn { background: rgba(239, 68, 68, 0.45); }
 
+.tool-btn.active-lta {
+  background: rgba(16, 185, 129, 0.28);
+  border-color: rgba(52, 211, 153, 0.72);
+  color: #a7f3d0;
+}
+
+.aggressor-alert {
+  position: absolute;
+  top: 152px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 6px 16px;
+  border-radius: 8px;
+  background: rgba(153, 27, 27, 0.84);
+  border: 1px solid rgba(248, 113, 113, 0.65);
+  color: #fef2f2;
+  font-size: 0.74rem;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  backdrop-filter: blur(8px);
+  animation: alertPulse 0.9s ease-in-out infinite;
+  white-space: nowrap;
+}
+@keyframes alertPulse {
+  0%, 100% { opacity: 0.96; }
+  50% { opacity: 0.58; }
+}
+
 @media (pointer: coarse), (max-width: 780px) {
-  .touch-controls { display: flex; }
   .telemetry-panel { display: none; }
-  .nav-panel { width: 205px; }
   .jump-row { display: none; }
+
+  /* Clean zero-overlap top toolbar strip spanning full mobile width */
+  .top-toolbar {
+    top: 10px;
+    left: 10px;
+    right: 10px;
+    align-items: stretch;
+  }
+  .toolbar-row {
+    justify-content: flex-start;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+    gap: 5px;
+    padding-bottom: 2px;
+  }
+  .toolbar-row::-webkit-scrollbar {
+    display: none;
+  }
+  .tool-btn {
+    padding: 5px 8px;
+    font-size: 0.68rem;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+
+  /* Navigation & Radar cleanly below top toolbar — ZERO overlap! */
+  .nav-panel {
+    top: 48px;
+    left: 10px;
+    width: 184px;
+    padding: 8px 10px;
+  }
+  .route-shield {
+    min-width: 28px;
+    height: 28px;
+    font-size: 0.72rem;
+  }
+  .nav-ja { font-size: 0.72rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .nav-en { display: none; }
+  .nav-next { font-size: 0.64rem; overflow: hidden; }
+  .nav-km { display: none; }
+  .minimap-wrap canvas {
+    width: 146px;
+    height: 74px;
+  }
+
+  .section-toast {
+    top: 212px;
+    padding: 6px 14px;
+  }
+  .aggressor-alert {
+    top: 54px;
+    left: auto;
+    right: 10px;
+    transform: none;
+    font-size: 0.64rem;
+    padding: 5px 10px;
+  }
+
+  /* Ergonomic thumb touch controls pinned cleanly at bottom; speedometer neatly above — ZERO overlap! */
+  .touch-controls {
+    display: flex;
+    bottom: 14px;
+    left: 12px;
+    right: 12px;
+  }
+  .touch-btn {
+    width: 58px;
+    height: 52px;
+  }
+  .cluster-panel {
+    bottom: 78px;
+    right: 10px;
+    left: auto;
+    min-width: 224px;
+    padding: 8px 12px 10px;
+    transform: scale(0.86);
+    transform-origin: bottom right;
+  }
 }
 
 /* --- Driver Cockpit POV: Unobtrusive Translucent Compact HUD --- */
@@ -823,4 +930,5 @@ body.cockpit-mode .nav-panel:hover,
 body.cockpit-mode .cluster-panel:hover {
   opacity: 0.96;
 }
+
 

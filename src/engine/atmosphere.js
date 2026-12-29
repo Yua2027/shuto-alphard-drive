@@ -107,10 +107,10 @@ export class AtmosphereController {
     this.hemiLight = new THREE.HemisphereLight(0x243454, 0x161210, 0.52);
     this.scene.add(this.hemiLight);
 
-    // 2 pooled overhead moving highway/tunnel PointLights (lightweight 60fps!):
+    // 3 pooled overhead moving highway/tunnel PointLights (lightweight 60fps, illuminates full Ohashi curve ahead!):
     this.overheadLights = [];
-    for (let i = 0; i < 2; i++) {
-      const pl = new THREE.PointLight(0xffdca8, 0, 52, 1.55);
+    for (let i = 0; i < 3; i++) {
+      const pl = new THREE.PointLight(0xffdca8, 0, 72, 1.35);
       pl.visible = false;
       this.scene.add(pl);
       this.overheadLights.push(pl);
@@ -328,32 +328,36 @@ export class AtmosphereController {
     this.sunLight.target.position.copy(physics.position);
     this.sunLight.intensity = p.sunIntensity * (1.0 - tFact * 0.96);
 
-    // Ambient hemisphere & IBL intensity (strong reflections on clearcoat!)
-    this.hemiLight.intensity = THREE.MathUtils.lerp(p.hemiIntensity, 0.36, tFact);
+    // Ambient hemisphere & IBL intensity: warm concrete ambient bounce inside Yamate/Ohashi so curved walls NEVER turn pitch black!
+    const tunnelSkyHex = isSpiral ? 0x9c6e3d : 0x7c7d82;
+    const tunnelGndHex = isSpiral ? 0x3b2814 : 0x2a2c30;
+    this.hemiLight.color.lerpColors(new THREE.Color(p.hemiSky), new THREE.Color(tunnelSkyHex), tFact);
+    this.hemiLight.groundColor.lerpColors(new THREE.Color(p.hemiGround), new THREE.Color(tunnelGndHex), tFact);
+    this.hemiLight.intensity = THREE.MathUtils.lerp(p.hemiIntensity, isSpiral ? 1.15 : 0.92, tFact);
     this.scene.environmentIntensity = THREE.MathUtils.lerp(
       p.id === 'night' ? 1.25 : 1.05,
-      0.85,
+      0.95,
       tFact
     );
 
-    // Atmospheric FogExp2: blends Tokyo night navy/amber haze into dark tunnel haze
-    const tunnelFogCol = new THREE.Color(isSpiral ? 0x1a120a : 0x0e1014);
+    // Atmospheric FogExp2: keep tunnel depth readable so Ohashi spiral walls & chevrons stay crisp ahead!
+    const tunnelFogCol = new THREE.Color(isSpiral ? 0x261a0e : 0x161920);
     this.fog.color.lerpColors(p.fogColor, tunnelFogCol, tFact);
-    this.fog.density = THREE.MathUtils.lerp(p.fogDensity, 0.0026, tFact);
+    this.fog.density = THREE.MathUtils.lerp(p.fogDensity, isSpiral ? 0.0017 : 0.0019, tFact);
 
-    // Pooled 2 moving overhead lights (ahead & directly overhead):
+    // Pooled 3 moving overhead lights spanning directly overhead -> +32m -> +64m ahead!
     if (tFact > 0.25) {
-      const spacing = 26;
+      const spacing = 28;
       const baseS = Math.round(physics.s / spacing) * spacing;
       for (let i = 0; i < this.overheadLights.length; i++) {
         const targetS = baseS + i * spacing;
         const pl = this.overheadLights[i];
         if (targetS >= 3045 && targetS <= 7445) {
           const f = spline.getFrameAt(targetS);
-          pl.position.copy(f.position).addScaledVector(f.up, 4.85);
-          pl.color.setHex(targetS >= 6050 ? 0xffa842 : 0xfff0da);
-          pl.intensity = 32.0 * Math.min(1.0, tFact * 1.4);
-          pl.distance = 48;
+          pl.position.copy(f.position).addScaledVector(f.up, 4.75);
+          pl.color.setHex(targetS >= 6040 ? 0xffae4a : 0xfff0da);
+          pl.intensity = (targetS >= 6040 ? 48.0 : 38.0) * Math.min(1.0, tFact * 1.4);
+          pl.distance = 72;
           pl.visible = true;
         } else {
           pl.intensity = 0;
@@ -372,7 +376,7 @@ export class AtmosphereController {
           pl.position.copy(f.position).addScaledVector(f.up, 9.2);
           pl.color.setHex(targetS > 7460 ? 0xffe4be : 0xffd59e);
           pl.intensity = 46.0 * nightBoost * (1.0 - tFact * 2.5);
-          pl.distance = 56;
+          pl.distance = 62;
           pl.visible = pl.intensity > 0.5;
         } else {
           pl.intensity = 0;

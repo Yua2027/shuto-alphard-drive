@@ -79,8 +79,8 @@
           <div><kbd>Space</kbd> サイドブレーキ</div>
           <div><kbd>C</kbd> 視点切替 (運転席/後方)</div>
           <div><kbd>Q</kbd><kbd>E</kbd> パドルシフト</div>
-          <div><kbd>Z</kbd><kbd>X</kbd><kbd>H</kbd> ウインカー / ハザード</div>
-          <div><kbd>L</kbd> ライト / <kbd>F</kbd> ホーン / <kbd>T</kbd> 物理計器</div>
+          <div><kbd>G</kbd> 自動運転 (ハンドル自動)</div>
+          <div><kbd>Z</kbd><kbd>X</kbd><kbd>H</kbd> ウインカー / <kbd>L</kbd> ライト / <kbd>F</kbd> ホーン</div>
         </div>
       </div>
     </div>
@@ -109,15 +109,17 @@
         </div>
       </aside>
 
-      <!-- Top-Center: Cinematic Section Entry Toast -->
+      <!-- Top-Center: Cinematic Section Entry Toast & Aggressive Vehicle Dashcam Alert -->
       <div id="section-toast" class="section-toast">
         <div id="toast-title" class="toast-title">C2 中央環状線 山手トンネル</div>
         <div id="toast-sub" class="toast-sub">YAMATE TUNNEL (SUBTERRANEAN)</div>
       </div>
+      <div id="aggressor-alert" class="aggressor-alert hidden">⚠ 後方車両 急接近・パッシング</div>
 
       <!-- Top-Right: Compact Interactive Controls Strip -->
       <div class="top-toolbar">
         <div class="toolbar-row">
+          <button id="btn-autosteer" class="tool-btn" title="自動運転：ハンドル自動操作 (G)">自動操舵: OFF</button>
           <button id="btn-cam" class="tool-btn" title="視点切替 (C)">視点: 後方</button>
           <button id="btn-time" class="tool-btn" title="時間帯切替">深夜</button>
           <button id="btn-paint" class="tool-btn" title="ボディカラー">パール白</button>
@@ -162,6 +164,7 @@
       <section class="cluster-panel">
         <div class="cluster-indicators">
           <span id="ind-turn-l" class="ind-arrow">◀</span>
+          <span id="ind-lta" class="ind-pill">LTA</span>
           <span id="ind-lights" class="ind-pill">LED</span>
           <span id="ind-abs" class="ind-pill">ABS</span>
           <span id="ind-vsc" class="ind-pill">VSC</span>

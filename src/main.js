@@ -36,6 +36,8 @@ class ShutoAlphardApp {
 
     this.drivingStarted = false;
     this.paused = false;
+    this.autoSteer = false; // 自動運転モード（ハンドルのみ自動操作 / Toyota LTA）
+    this.autoSteerLaneLat = 0.0;
     this.cameraModeIdx = 0;
     this.timeIdx = 0; // Default: 深夜 Night (real-life nighttime Shuto Expressway!)
     this.paintIdx = 0;
@@ -222,6 +224,20 @@ class ShutoAlphardApp {
     this.camInitialized = false;
   }
 
+  toggleAutoSteer(forceVal = null) {
+    this.autoSteer = forceVal !== null ? !!forceVal : !this.autoSteer;
+    if (this.autoSteer) {
+      // Lock cleanly onto the player's current lateral lane position!
+      const hw = this.physics.roadFrame.halfWidth;
+      this.autoSteerLaneLat = THREE.MathUtils.clamp(this.physics.lateral, -(hw - 1.5), hw - 1.5);
+    }
+    const btn = document.getElementById('btn-autosteer');
+    if (btn) {
+      btn.textContent = this.autoSteer ? '自動操舵: ON' : '自動操舵: OFF';
+      btn.classList.toggle('active-lta', this.autoSteer);
+    }
+  }
+
   _bindInputs() {
     window.addEventListener('keydown', (e) => {
       const code = e.code;
@@ -239,6 +255,8 @@ class ShutoAlphardApp {
       if (code === 'KeyC') {
         this.cameraModeIdx = (this.cameraModeIdx + 1) % CAMERA_MODES.length;
         this.setCameraMode(CAMERA_MODES[this.cameraModeIdx].id);
+      } else if (code === 'KeyG') {
+        this.toggleAutoSteer();
       } else if (code === 'KeyE') {
         this.physics.shiftUp();
       } else if (code === 'KeyQ') {
@@ -291,6 +309,7 @@ class ShutoAlphardApp {
       btn.addEventListener('click', () => this.setPaint(btn.dataset.paint));
     });
 
+    document.getElementById('btn-autosteer')?.addEventListener('click', () => this.toggleAutoSteer());
     document.getElementById('btn-cam')?.addEventListener('click', () => {
       this.cameraModeIdx = (this.cameraModeIdx + 1) % CAMERA_MODES.length;
       this.setCameraMode(CAMERA_MODES[this.cameraModeIdx].id);
@@ -345,7 +364,63 @@ class ShutoAlphardApp {
     bindHold('touch-brake', 'brake');
   }
 
-  _gatherControls() {
+  /**
+   * Toyota Teammate / LTA Steering-Only Auto-Drive Controller:
+   *  - Tracks exact 3D Shuto spline curves & Ohashi JCT 2-turn spiral automatically
+   *  - Allows smooth manual lane changes when player taps Left/Right (A/D or ◀/▶)
+   *  - Gently evades slower cars or front brake-checkers directly blocking the lane!
+   *  - NEVER overrides throttle or brake — speed stays 100% under player control!
+   */
+  _computeAutoSteer(dt, manualSteerBias, trafficVehicles) {
+    const p = this.physics;
+    const fNow = p.roadFrame;
+    const maxSafeLat = fNow.halfWidth - 1.55;
+
+    // Allow player to shift target lane smoothly left/right while Auto-Steer stays engaged
+    if (Math.abs(manualSteerBias) > 0.05) {
+      this.autoSteerLaneLat -= manualSteerBias * 3.4 * dt;
+    }
+
+    // Check for slower vehicle / front brake-checker directly blocking our lane ahead (< 34m)
+    for (let i = 0; i < trafficVehicles.length; i++) {
+      const tv = trafficVehicles[i];
+      const gap = tv.s - p.s;
+      if (gap > 4.5 && gap < 34.0 && Math.abs(tv.lateral - this.autoSteerLaneLat) < 2.35 && tv.speed < p.vLong + 2.0) {
+        // Shift smoothly into whichever side has more open room
+        const dodgeDir = this.autoSteerLaneLat >= 0 ? -1 : 1;
+        this.autoSteerLaneLat += dodgeDir * 2.8 * dt;
+        break;
+      }
+    }
+
+    this.autoSteerLaneLat = THREE.MathUtils.clamp(this.autoSteerLaneLat, -maxSafeLat, maxSafeLat);
+
+    // Lookahead Pure-Pursuit + Curvature Feedforward (handles Ohashi 96m spiral AND 180 km/h Bayshore!)
+    const speedAbs = Math.max(4.0, Math.abs(p.vLong));
+    const lookAhead = fNow.isSpiral
+      ? THREE.MathUtils.clamp(8.0 + speedAbs * 0.25, 9.0, 22.0)
+      : THREE.MathUtils.clamp(10.0 + speedAbs * 0.36, 12.0, 38.0);
+    const fAhead = this.spline.getFrameAt(Math.min(this.spline.totalLength - 5, p.s + lookAhead));
+
+    const targetPos = fAhead.position.clone().addScaledVector(fAhead.right, this.autoSteerLaneLat);
+    const dx = targetPos.x - p.position.x;
+    const dz = targetPos.z - p.position.z;
+    const desiredYaw = Math.atan2(-dx, -dz);
+
+    let yawErr = desiredYaw - p.yaw;
+    while (yawErr > Math.PI) yawErr -= Math.PI * 2;
+    while (yawErr < -Math.PI) yawErr += Math.PI * 2;
+
+    // Speed-sensitive steering range inversion so LTA commands exact physical road-wheel angle!
+    const speedSteerScale = Math.max(0.14, 1.0 / (1.0 + Math.pow(speedAbs / 24.0, 1.55)));
+    const maxSteerNow = 0.56 * speedSteerScale;
+    const curvFeed = Math.atan(3.0 * fNow.curvature) * 0.92;
+    const desiredWheelAngle = yawErr * 1.18 + curvFeed;
+
+    return THREE.MathUtils.clamp(desiredWheelAngle / Math.max(0.06, maxSteerNow), -1.0, 1.0);
+  }
+
+  _gatherControls(dt, trafficVehicles) {
     if (!this.drivingStarted) {
       const f = this.physics.roadFrame;
       const roadYaw = Math.atan2(-f.tangent.x, -f.tangent.z);
@@ -368,11 +443,17 @@ class ShutoAlphardApp {
     const left = this.keys.has('KeyA') || this.keys.has('ArrowLeft') || this.touchState.left ? 1 : 0;
     const right = this.keys.has('KeyD') || this.keys.has('ArrowRight') || this.touchState.right ? 1 : 0;
     const handbrake = this.keys.has('Space');
+    const manualSteer = left - right;
+
+    // Auto-Steer mode: ONLY steering is automated; player keeps full gas/brake control!
+    const steerOut = this.autoSteer
+      ? this._computeAutoSteer(dt, manualSteer, trafficVehicles)
+      : manualSteer;
 
     return {
       throttle: gas,
       brake,
-      steer: left - right,
+      steer: steerOut,
       handbrake,
       reverseHold: brake > 0.5,
     };
@@ -384,7 +465,6 @@ class ShutoAlphardApp {
       this.orbitAngle += dt * (this.drivingStarted ? 0.35 : 0.22);
     }
 
-    // Damped spring impulse for crisp viaduct expansion-joint vertical jolt ("ゴトン感")!
     if (this.physics.jointBumpFront) {
       this.jointJoltVel += 0.38 * Math.min(1.0, this.physics.speedKmh / 85);
     }
@@ -408,7 +488,6 @@ class ShutoAlphardApp {
       this.camLookSmooth.lerp(pose.lookAt, followLook);
     }
 
-    // Dynamic FOV reacting to speed AND longitudinal acceleration/braking pitch!
     const speedFactor = Math.min(1, this.physics.speedKmh / 180);
     const accelFov = THREE.MathUtils.clamp(this.physics.accelLong * 0.45, -2.5, 3.8);
     const baseFov = mode === 'cockpit' ? 68 : mode === 'chase' ? 54 : 60;
@@ -423,7 +502,6 @@ class ShutoAlphardApp {
     this.camera.up.copy(mode === 'cockpit' ? pose.up : THREE.Object3D.DEFAULT_UP);
     this.camera.lookAt(this.camLookSmooth);
 
-    // Update Cinematic Dashcam Post-Processing Uniforms
     const isCockpit = mode === 'cockpit';
     this.cinematicPass.uniforms.uTime.value = this.simTime;
     const curMix = this.cinematicPass.uniforms.uCockpitMix.value;
@@ -454,27 +532,31 @@ class ShutoAlphardApp {
     this._lastFrame = now;
     this.simTime += dt;
 
-    const controls = this._gatherControls();
     const trafficArr = this.traffic ? this.traffic.vehicles : [];
+    const controls = this._gatherControls(dt, trafficArr);
     this.physics.update(dt, controls, trafficArr);
 
     if (!this.drivingStarted && this.physics.s > 2200) {
       this.physics.resetAt(80, 0.0);
     }
 
+    if (this.traffic) {
+      this.traffic.update(dt, this.physics, this.drivingStarted ? this.audio : null, this.simTime);
+    }
+
     const isCockpit = this.drivingStarted && CAMERA_MODES[this.cameraModeIdx].id === 'cockpit';
+    const tailgateFlash = this.traffic ? this.traffic.tailgateFlashIntensity : 0;
+    const frontBrakeGlow = this.traffic ? this.traffic.frontBrakeGlowIntensity : 0;
 
     this.alphard.update(
       this.physics,
       this.simTime,
       this.atmosphere.currentPreset.id,
       isCockpit,
-      trafficArr
+      trafficArr,
+      tailgateFlash,
+      frontBrakeGlow
     );
-
-    if (this.traffic) {
-      this.traffic.update(dt, this.physics, this.drivingStarted ? this.audio : null);
-    }
 
     this.atmosphere.update(dt, this.physics, this.spline, this.bloomPass);
     this.world.update(this.simTime, this.atmosphere.currentPreset);
@@ -482,7 +564,7 @@ class ShutoAlphardApp {
     this.audio.update(dt, this.physics, isCockpit);
 
     this._updateCamera(dt);
-    this.hud.update(dt, this.physics, this.simTime, this.drivingStarted);
+    this.hud.update(dt, this.physics, this.simTime, this.drivingStarted, this.autoSteer, this.traffic);
 
     this.composer.render();
   }
