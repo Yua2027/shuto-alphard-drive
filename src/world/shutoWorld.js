@@ -117,10 +117,10 @@ export class ShutoWorld {
     const roadMat = new THREE.MeshStandardMaterial({
       map: this.asphaltAlbedo,
       normalMap: this.asphaltNormal,
-      normalScale: new THREE.Vector2(0.26, 0.26),
+      normalScale: new THREE.Vector2(0.14, 0.14), // Fine dry asphalt grain — zero puddle distortion!
       roughnessMap: this.asphaltRough,
-      roughness: 0.78,
-      metalness: 0.08,
+      roughness: 0.96,
+      metalness: 0.04,
     });
     const roadMesh = new THREE.Mesh(roadGeo, roadMat);
     roadMesh.receiveShadow = true;
@@ -246,27 +246,57 @@ export class ShutoWorld {
     pierMatrices.forEach((m, idx) => pierInst.setMatrixAt(idx, m));
     this.group.add(pierInst);
 
-    // --- 5. Reflective Barrier Cat's-Eye Delineators (Amber/White Highway Reflectors!) ---
-    const delGeo = new THREE.BoxGeometry(0.08, 0.16, 0.35);
-    const delMat = new THREE.MeshBasicMaterial({ color: 0xffb733 });
-    const delMats = [];
-    for (let s = 20; s < this.spline.totalLength - 20; s += 20) {
+    // --- 5. Metallic Viaduct Expansion Joints (高架橋の金属製継ぎ目 every 32m, synced with suspension bump!) ---
+    const jointGeo = new THREE.BoxGeometry(1.0, 0.025, 0.34);
+    const jointMat = new THREE.MeshStandardMaterial({
+      color: 0x3b4048,
+      metalness: 0.85,
+      roughness: 0.36,
+    });
+    const jointMats = [];
+    const rotMat = new THREE.Matrix4();
+    for (let s = 32; s < this.spline.totalLength - 32; s += 32) {
+      const f = this.spline.getFrameAt(s);
+      if (f.tunnelFactor > 0.35) continue; // elevated viaducts only
+      dummy.position.copy(f.position).addScaledVector(f.up, 0.014);
+      rotMat.makeBasis(f.right, f.up, f.tangent.clone().negate());
+      dummy.quaternion.setFromRotationMatrix(rotMat);
+      dummy.scale.set(f.halfWidth * 1.98, 1, 1);
+      dummy.updateMatrix();
+      jointMats.push(dummy.matrix.clone());
+    }
+    const jointInst = new THREE.InstancedMesh(jointGeo, jointMat, jointMats.length);
+    jointMats.forEach((m, idx) => jointInst.setMatrixAt(idx, m));
+    this.group.add(jointInst);
+
+    // --- 6. High-Contrast Reflective Shoulder Delineators (Cat's-Eyes — brighter inside Yamate Tunnel!) ---
+    const delGeo = new THREE.BoxGeometry(0.10, 0.18, 0.42);
+    const delMatOpen = new THREE.MeshBasicMaterial({ color: new THREE.Color(1.4, 0.95, 0.25) });
+    const delMatTunnel = new THREE.MeshBasicMaterial({ color: new THREE.Color(2.2, 1.35, 0.22) });
+    const delOpenMats = [];
+    const delTunMats = [];
+    for (let s = 16; s < this.spline.totalLength - 16; s += 16) {
       const f = this.spline.getFrameAt(s);
       const yaw = Math.atan2(-f.tangent.x, -f.tangent.z);
       for (const side of [-1, 1]) {
         dummy.position
           .copy(f.position)
-          .addScaledVector(f.right, side * (f.halfWidth + 0.04))
-          .addScaledVector(f.up, 0.92);
+          .addScaledVector(f.right, side * (f.halfWidth + 0.02))
+          .addScaledVector(f.up, 0.88);
         dummy.rotation.set(0, yaw, 0);
         dummy.scale.set(1, 1, 1);
         dummy.updateMatrix();
-        delMats.push(dummy.matrix.clone());
+        if (f.tunnelFactor > 0.25) delTunMats.push(dummy.matrix.clone());
+        else delOpenMats.push(dummy.matrix.clone());
       }
     }
-    const delInst = new THREE.InstancedMesh(delGeo, delMat, delMats.length);
-    delMats.forEach((m, idx) => delInst.setMatrixAt(idx, m));
-    this.group.add(delInst);
+    const delInstOpen = new THREE.InstancedMesh(delGeo, delMatOpen, delOpenMats.length);
+    delOpenMats.forEach((m, idx) => delInstOpen.setMatrixAt(idx, m));
+    this.group.add(delInstOpen);
+
+    const delInstTun = new THREE.InstancedMesh(delGeo, delMatTunnel, delTunMats.length);
+    delTunMats.forEach((m, idx) => delInstTun.setMatrixAt(idx, m));
+    this.group.add(delInstTun);
   }
 
   /**
@@ -574,6 +604,34 @@ export class ShutoWorld {
     bldgMatrices.forEach((m, i) => bldgInst.setMatrixAt(i, m));
     this.group.add(bldgInst);
 
+    // --- Blinking Red Rooftop Aviation Obstruction Lights (航空障害灯) on tall towers (> 60m)! ---
+    const beaconGeo = new THREE.SphereGeometry(1.15, 8, 8);
+    // 2 async blinking groups so Tokyo skyline pulses organically!
+    this.beaconMats = [
+      new THREE.MeshBasicMaterial({ color: new THREE.Color(2.6, 0.12, 0.08) }),
+      new THREE.MeshBasicMaterial({ color: new THREE.Color(2.6, 0.12, 0.08) }),
+    ];
+    const beaconGroups = [[], []];
+    const tmpPos = new THREE.Vector3();
+    const tmpQuat = new THREE.Quaternion();
+    const tmpScale = new THREE.Vector3();
+    bldgMatrices.forEach((mat4, idx) => {
+      mat4.decompose(tmpPos, tmpQuat, tmpScale);
+      if (tmpScale.y >= 62) {
+        dummy.position.set(tmpPos.x, tmpScale.y + 1.6, tmpPos.z);
+        dummy.rotation.set(0, 0, 0);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        beaconGroups[idx % 2].push(dummy.matrix.clone());
+      }
+    });
+    beaconGroups.forEach((arr, gIdx) => {
+      if (arr.length === 0) return;
+      const inst = new THREE.InstancedMesh(beaconGeo, this.beaconMats[gIdx], arr.length);
+      arr.forEach((m, i) => inst.setMatrixAt(i, m));
+      this.group.add(inst);
+    });
+
     // Authentic Oi Container Terminal Logistics Warehouses & Colored Shipping Containers (Left of Bayshore!)
     const whMat = new THREE.MeshStandardMaterial({ color: 0x262c36, roughness: 0.78, metalness: 0.28 });
     const whMatrices = [];
@@ -818,17 +876,49 @@ export class ShutoWorld {
       }
     }
 
-    // 4. Blender Emergency Phone & Fire Hydrant Alcoves inside Yamate Tunnel & Ohashi Spiral!
+    // 4. Blender Emergency Phone Alcoves + High-Contrast Luminous Green 非常口 Signs inside Yamate Tunnel!
+    const exitCanvas = document.createElement('canvas');
+    exitCanvas.width = 512;
+    exitCanvas.height = 192;
+    const ectx = exitCanvas.getContext('2d');
+    ectx.fillStyle = '#04783b';
+    ectx.fillRect(0, 0, 512, 192);
+    ectx.strokeStyle = '#d1fae5';
+    ectx.lineWidth = 10;
+    ectx.strokeRect(10, 10, 492, 172);
+    ectx.fillStyle = '#ffffff';
+    ectx.font = '800 76px "Noto Sans JP", sans-serif';
+    ectx.textAlign = 'center';
+    ectx.textBaseline = 'middle';
+    ectx.fillText('非常口 EXIT', 256, 98);
+    const exitTex = new THREE.CanvasTexture(exitCanvas);
+    exitTex.colorSpace = THREE.SRGBColorSpace;
+    const exitMat = new THREE.MeshBasicMaterial({
+      map: exitTex,
+      color: new THREE.Color(1.45, 1.85, 1.5), // subtle HDR glow for bloom!
+    });
+    const exitGeo = new THREE.PlaneGeometry(1.75, 0.66);
+
     if (emergency) {
-      for (let s = 3180; s < 7320; s += 155) {
+      for (let s = 3180; s < 7320; s += 145) {
         const f = this.spline.getFrameAt(s);
         const m4 = new THREE.Matrix4().makeBasis(f.right, f.up, f.tangent.clone().negate());
         const box = emergency.clone();
         box.position
           .copy(f.position)
-          .addScaledVector(f.right, -(f.halfWidth + 0.18));
+          .addScaledVector(f.right, -(f.halfWidth + 0.16));
         box.quaternion.setFromRotationMatrix(m4);
         this.group.add(box);
+
+        // Luminous green 非常口 board facing inward toward drivers
+        const sign = new THREE.Mesh(exitGeo, exitMat);
+        sign.position
+          .copy(f.position)
+          .addScaledVector(f.right, -(f.halfWidth + 0.04))
+          .addScaledVector(f.up, 2.55);
+        const signBasis = new THREE.Matrix4().makeBasis(f.tangent.clone().negate(), f.up, f.right);
+        sign.quaternion.setFromRotationMatrix(signBasis);
+        this.group.add(sign);
       }
     }
 
@@ -849,7 +939,7 @@ export class ShutoWorld {
   }
 
   /**
-   * Update animated Tokyo Bay waves & time-of-day atmospheric lighting colors.
+   * Update animated Tokyo Bay waves, time-of-day lighting, & blinking rooftop aviation beacons!
    */
   update(timeSec, lightingPreset) {
     if (this.waterUniforms) {
@@ -863,6 +953,13 @@ export class ShutoWorld {
     }
     if (this.buildingMat && lightingPreset) {
       this.buildingMat.emissiveIntensity = lightingPreset.buildingEmissive;
+    }
+    // Pulse rooftop red aviation obstruction beacons asynchronously (~0.8 Hz)
+    if (this.beaconMats && this.beaconMats.length >= 2) {
+      const p0 = 0.25 + 0.75 * Math.pow(0.5 + 0.5 * Math.sin(timeSec * 4.6), 3.0);
+      const p1 = 0.25 + 0.75 * Math.pow(0.5 + 0.5 * Math.sin(timeSec * 4.6 + 2.1), 3.0);
+      this.beaconMats[0].color.setRGB(2.8 * p0, 0.12 * p0, 0.08 * p0);
+      this.beaconMats[1].color.setRGB(2.8 * p1, 0.12 * p1, 0.08 * p1);
     }
   }
 }

@@ -4,6 +4,7 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 
 import { RouteSpline } from './world/routeSpline.js';
@@ -11,7 +12,8 @@ import { ShutoWorld } from './world/shutoWorld.js';
 import { TrafficManager } from './world/trafficManager.js';
 import { AlphardPhysics } from './engine/vehiclePhysics.js';
 import { AlphardRig, ALPHARD_PAINTS } from './engine/alphardRig.js';
-import { AtmosphereController, LIGHTING_PRESETS } from './engine/atmosphere.js';
+import { AtmosphereController } from './engine/atmosphere.js';
+import { CinematicDashcamShader } from './engine/cinematicPass.js';
 import { ShutoAudioEngine } from './engine/audioEngine.js';
 import { HudController } from './ui/hudController.js';
 
@@ -24,7 +26,7 @@ const CAMERA_MODES = [
   { id: 'bumper', labelJa: 'バンパー' },
   { id: 'orbit', labelJa: 'シネマ' },
 ];
-const TIME_ORDER = ['dusk', 'day', 'night'];
+const TIME_ORDER = ['night', 'dusk', 'day'];
 const PAINT_ORDER = ['pearl', 'black', 'silver'];
 
 class ShutoAlphardApp {
@@ -32,10 +34,10 @@ class ShutoAlphardApp {
     this.canvas = document.getElementById('sim-canvas');
     this.loadingFill = document.getElementById('loading-fill');
 
-    // Simulation state
     this.drivingStarted = false;
+    this.paused = false;
     this.cameraModeIdx = 0;
-    this.timeIdx = 0;
+    this.timeIdx = 0; // Default: 深夜 Night (real-life nighttime Shuto Expressway!)
     this.paintIdx = 0;
     this.orbitAngle = 0.72;
     this.simTime = 0;
@@ -44,10 +46,12 @@ class ShutoAlphardApp {
     this.keys = new Set();
     this.touchState = { left: false, right: false, gas: false, brake: false };
 
-    // Smoothed camera vectors
+    // Smoothed camera + physical expansion-joint jolt impulse
     this.camPosSmooth = new THREE.Vector3();
     this.camLookSmooth = new THREE.Vector3();
     this.camInitialized = false;
+    this.jointJolt = 0;
+    this.jointJoltVel = 0;
 
     this._initRendererAndScene();
     this._bindInputs();
@@ -65,23 +69,29 @@ class ShutoAlphardApp {
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.08;
+    this.renderer.toneMappingExposure = 0.88;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
 
     this.scene = new THREE.Scene();
-    this.camera = new THREE.PerspectiveCamera(56, window.innerWidth / window.innerHeight, 0.12, 4600);
+    this.camera = new THREE.PerspectiveCamera(56, window.innerWidth / window.innerHeight, 0.08, 4600);
 
-    // Post-processing pipeline (Selective HDR Bloom + ACES Output)
+    // Post-processing pipeline:
+    //   1. RenderPass
+    //   2. UnrealBloomPass (threshold >= 0.98, strength 0.39 -> delicate tail-lamp & streetlamp halo, zero blowout!)
+    //   3. OutputPass (ACES Filmic tone mapping + sRGB conversion)
+    //   4. CinematicDashcamShader (vignette + subtle film grain + Cockpit-POV wide-angle barrel & corner CA!)
     this.composer = new EffectComposer(this.renderer);
     this.composer.addPass(new RenderPass(this.scene, this.camera));
     this.bloomPass = new UnrealBloomPass(
       new THREE.Vector2(window.innerWidth, window.innerHeight),
-      0.44, // crisp controlled automotive bloom
-      0.38, // radius
-      1.15  // strict HDR threshold: only true LED lamps & neon glow, never pearl paint!
+      0.39, // delicate realistic bloom
+      0.36, // tight optical radius
+      0.98  // high threshold prevents white/red blowout
     );
     this.composer.addPass(this.bloomPass);
     this.composer.addPass(new OutputPass());
+    this.cinematicPass = new ShaderPass(CinematicDashcamShader);
+    this.composer.addPass(this.cinematicPass);
 
     // Core world, physics, atmosphere, audio, and HUD
     this.spline = new RouteSpline();
@@ -128,10 +138,8 @@ class ShutoAlphardApp {
       })
     );
 
-    // Build Player 40-Series Toyota Alphard Rig
-    this.alphard = new AlphardRig(this.scene, loaded.alphard || new THREE.Group());
+    this.alphard = new AlphardRig(this.scene, loaded.alphard || new THREE.Group(), BASE_URL);
 
-    // Populate Shuto Expressway with Blender Infrastructure Props
     this.world.populateBlenderProps({
       jetfan: loaded.jetfan,
       streetlamp: loaded.streetlamp,
@@ -140,7 +148,6 @@ class ShutoAlphardApp {
       emergency: loaded.emergency,
     });
 
-    // Spawn Realistic AI Tokyo Traffic Fleet
     this.traffic = new TrafficManager(this.scene, this.spline, {
       sedan: loaded.sedan,
       taxi: loaded.taxi,
@@ -148,10 +155,8 @@ class ShutoAlphardApp {
       truck: loaded.truck,
     });
 
-    // Expose debug handle for automated visual inspection
     window.__shutoSim = this;
 
-    // Reveal Launch Overlay over live 3D Bayshore Showcase!
     document.getElementById('loading-screen')?.classList.add('hidden');
     document.getElementById('launch-overlay')?.classList.remove('hidden');
 
@@ -170,14 +175,13 @@ class ShutoAlphardApp {
   }
 
   jumpToSection(targetS) {
-    // Center cleanly inside middle/left driving lane so tires never straddle dashed lines
     const lat = targetS > 3050 && targetS < 7460 ? -2.0 : 0.0;
     this.physics.resetAt(targetS, lat);
     if (targetS >= 5950 && targetS <= 7400) {
-      this.physics.vLong = 13.0; // ~47 km/h ideal Ohashi JCT spiral entry speed
+      this.physics.vLong = 13.0;
       this.physics.gear = 3;
     } else {
-      this.physics.vLong = 22.0; // ~80 km/h highway cruise
+      this.physics.vLong = 22.0;
       this.physics.gear = 5;
     }
     this.camInitialized = false;
@@ -210,8 +214,11 @@ class ShutoAlphardApp {
   setCameraMode(modeId) {
     const idx = CAMERA_MODES.findIndex((m) => m.id === modeId);
     if (idx >= 0) this.cameraModeIdx = idx;
+    const mode = CAMERA_MODES[this.cameraModeIdx];
     const btn = document.getElementById('btn-cam');
-    if (btn) btn.textContent = `視点: ${CAMERA_MODES[this.cameraModeIdx].labelJa}`;
+    if (btn) btn.textContent = `視点: ${mode.labelJa}`;
+    // Automatically adapt HUD opacity & compactness in Driver Cockpit POV!
+    document.body.classList.toggle('cockpit-mode', mode.id === 'cockpit');
     this.camInitialized = false;
   }
 
@@ -262,6 +269,8 @@ class ShutoAlphardApp {
         this.audio.setHorn(true);
       } else if (code === 'KeyT') {
         this.hud.toggleTelemetry();
+      } else if (code === 'KeyP') {
+        this.setPaused(!this.paused);
       } else if (code === 'KeyR') {
         this.physics.resetAt(this.physics.s, 0.0);
       }
@@ -274,7 +283,6 @@ class ShutoAlphardApp {
       }
     });
 
-    // Launch Card UI Events
     document.getElementById('btn-start-drive')?.addEventListener('click', () => this.startDrive());
     document.querySelectorAll('#launch-time-pills .pill').forEach((btn) => {
       btn.addEventListener('click', () => this.setTimeOfDay(btn.dataset.time));
@@ -283,7 +291,6 @@ class ShutoAlphardApp {
       btn.addEventListener('click', () => this.setPaint(btn.dataset.paint));
     });
 
-    // In-Drive Toolbar Buttons
     document.getElementById('btn-cam')?.addEventListener('click', () => {
       this.cameraModeIdx = (this.cameraModeIdx + 1) % CAMERA_MODES.length;
       this.setCameraMode(CAMERA_MODES[this.cameraModeIdx].id);
@@ -314,7 +321,6 @@ class ShutoAlphardApp {
       });
     });
 
-    // Finish Overlay Actions
     document.getElementById('btn-restart-wangan')?.addEventListener('click', () => {
       this.hud.resetStats();
       this.jumpToSection(60);
@@ -323,7 +329,6 @@ class ShutoAlphardApp {
       document.getElementById('finish-overlay')?.classList.add('hidden');
     });
 
-    // Touch Controls
     const bindHold = (id, key) => {
       const el = document.getElementById(id);
       if (!el) return;
@@ -342,7 +347,6 @@ class ShutoAlphardApp {
 
   _gatherControls() {
     if (!this.drivingStarted) {
-      // Gentle showcase autopilot cruising smoothly along Bayshore Route before user clicks DRIVE!
       const f = this.physics.roadFrame;
       const roadYaw = Math.atan2(-f.tangent.x, -f.tangent.z);
       let errYaw = roadYaw - this.physics.yaw;
@@ -368,7 +372,7 @@ class ShutoAlphardApp {
     return {
       throttle: gas,
       brake,
-      steer: left - right, // +1 = left, -1 = right
+      steer: left - right,
       handbrake,
       reverseHold: brake > 0.5,
     };
@@ -380,10 +384,20 @@ class ShutoAlphardApp {
       this.orbitAngle += dt * (this.drivingStarted ? 0.35 : 0.22);
     }
 
+    // Damped spring impulse for crisp viaduct expansion-joint vertical jolt ("ゴトン感")!
+    if (this.physics.jointBumpFront) {
+      this.jointJoltVel += 0.38 * Math.min(1.0, this.physics.speedKmh / 85);
+    }
+    if (this.physics.jointBumpRear) {
+      this.jointJoltVel += 0.26 * Math.min(1.0, this.physics.speedKmh / 85);
+    }
+    const joltAcc = -this.jointJolt * 180.0 - this.jointJoltVel * 19.0;
+    this.jointJoltVel += joltAcc * dt;
+    this.jointJolt += this.jointJoltVel * dt;
+
     const pose = this.alphard.getCameraPose(mode, this.physics, this.simTime, this.orbitAngle);
 
     if (!this.camInitialized || mode === 'cockpit' || mode === 'hood' || mode === 'bumper') {
-      // Rigidly locked to vehicle suspension chassis for visceral Cockpit / Hood / Bumper feel!
       this.camPosSmooth.copy(pose.pos);
       this.camLookSmooth.copy(pose.lookAt);
       this.camInitialized = true;
@@ -394,21 +408,26 @@ class ShutoAlphardApp {
       this.camLookSmooth.lerp(pose.lookAt, followLook);
     }
 
-    // Subtle high-speed micro camera vibration & FOV speed dilation
+    // Dynamic FOV reacting to speed AND longitudinal acceleration/braking pitch!
     const speedFactor = Math.min(1, this.physics.speedKmh / 180);
-    const baseFov = mode === 'cockpit' ? 66 : mode === 'chase' ? 54 : 60;
-    const targetFov = baseFov + speedFactor * (mode === 'cockpit' ? 7 : 12);
-    if (Math.abs(this.camera.fov - targetFov) > 0.05) {
-      this.camera.fov += (targetFov - this.camera.fov) * Math.min(1, dt * 6);
+    const accelFov = THREE.MathUtils.clamp(this.physics.accelLong * 0.45, -2.5, 3.8);
+    const baseFov = mode === 'cockpit' ? 68 : mode === 'chase' ? 54 : 60;
+    const targetFov = baseFov + speedFactor * (mode === 'cockpit' ? 6.5 : 11.5) + accelFov;
+    if (Math.abs(this.camera.fov - targetFov) > 0.04) {
+      this.camera.fov += (targetFov - this.camera.fov) * Math.min(1, dt * 6.5);
       this.camera.updateProjectionMatrix();
     }
 
     this.camera.position.copy(this.camPosSmooth);
-    if (this.physics.jointBumpFront || this.physics.jointBumpRear) {
-      this.camera.position.y += 0.035;
-    }
+    this.camera.position.y += this.jointJolt * (mode === 'cockpit' ? 0.55 : 0.85);
     this.camera.up.copy(mode === 'cockpit' ? pose.up : THREE.Object3D.DEFAULT_UP);
     this.camera.lookAt(this.camLookSmooth);
+
+    // Update Cinematic Dashcam Post-Processing Uniforms
+    const isCockpit = mode === 'cockpit';
+    this.cinematicPass.uniforms.uTime.value = this.simTime;
+    const curMix = this.cinematicPass.uniforms.uCockpitMix.value;
+    this.cinematicPass.uniforms.uCockpitMix.value += ((isCockpit ? 1.0 : 0.0) - curMix) * Math.min(1, dt * 10);
   }
 
   _onResize() {
@@ -420,42 +439,51 @@ class ShutoAlphardApp {
     this.composer.setSize(w, h);
   }
 
+  setPaused(val) {
+    this.paused = !!val;
+    if (!this.paused) {
+      this._lastFrame = performance.now();
+      this._loop(this._lastFrame);
+    }
+  }
+
   _loop(now) {
+    if (this.paused) return;
     requestAnimationFrame((t) => this._loop(t));
     const dt = Math.min(0.05, Math.max(0.001, (now - this._lastFrame) * 0.001));
     this._lastFrame = now;
     this.simTime += dt;
 
-    // 1. Step 120Hz Alphard Vehicle Physics
     const controls = this._gatherControls();
-    this.physics.update(dt, controls, this.traffic ? this.traffic.vehicles : []);
+    const trafficArr = this.traffic ? this.traffic.vehicles : [];
+    this.physics.update(dt, controls, trafficArr);
 
-    // Keep demo showcase looping smoothly on Bayshore before DRIVE is pressed
     if (!this.drivingStarted && this.physics.s > 2200) {
-      this.physics.resetAt(80, -1.6);
+      this.physics.resetAt(80, 0.0);
     }
 
-    // 2. Sync Blender Alphard 3D Rig (suspension roll/pitch, steering, lights)
-    this.alphard.update(this.physics, this.simTime, this.atmosphere.currentPreset.id);
+    const isCockpit = this.drivingStarted && CAMERA_MODES[this.cameraModeIdx].id === 'cockpit';
 
-    // 3. Step AI Traffic Fleet
+    this.alphard.update(
+      this.physics,
+      this.simTime,
+      this.atmosphere.currentPreset.id,
+      isCockpit,
+      trafficArr
+    );
+
     if (this.traffic) {
       this.traffic.update(dt, this.physics, this.drivingStarted ? this.audio : null);
     }
 
-    // 4. Update Atmosphere, Sky, Water, Tunnel Lights, & Eye-Adaptation Exposure
     this.atmosphere.update(dt, this.physics, this.spline, this.bloomPass);
     this.world.update(this.simTime, this.atmosphere.currentPreset);
 
-    // 5. Update Procedural Web Audio Engine
-    const isCockpit = this.drivingStarted && CAMERA_MODES[this.cameraModeIdx].id === 'cockpit';
     this.audio.update(dt, this.physics, isCockpit);
 
-    // 6. Update Camera & Luxury Digital Cockpit HUD
     this._updateCamera(dt);
     this.hud.update(dt, this.physics, this.simTime, this.drivingStarted);
 
-    // 7. Render Photorealistic Post-Processed Frame
     this.composer.render();
   }
 }

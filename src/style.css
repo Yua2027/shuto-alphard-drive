@@ -793,3 +793,34 @@ kbd {
   .nav-panel { width: 205px; }
   .jump-row { display: none; }
 }
+
+/* --- Driver Cockpit POV: Unobtrusive Translucent Compact HUD --- */
+body.cockpit-mode .nav-panel,
+body.cockpit-mode .telemetry-panel,
+body.cockpit-mode .cluster-panel,
+body.cockpit-mode .top-toolbar {
+  opacity: 0.56;
+  transition: opacity 0.25s ease, transform 0.25s ease;
+}
+body.cockpit-mode .nav-panel {
+  transform: scale(0.84);
+  transform-origin: top left;
+}
+body.cockpit-mode .telemetry-panel {
+  transform: scale(0.82);
+  transform-origin: bottom left;
+}
+body.cockpit-mode .cluster-panel {
+  transform: scale(0.82);
+  transform-origin: bottom right;
+}
+body.cockpit-mode .top-toolbar {
+  transform: scale(0.90);
+  transform-origin: top right;
+}
+body.cockpit-mode .top-toolbar:hover,
+body.cockpit-mode .nav-panel:hover,
+body.cockpit-mode .cluster-panel:hover {
+  opacity: 0.96;
+}
+
