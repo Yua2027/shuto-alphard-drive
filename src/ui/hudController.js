@@ -96,7 +96,7 @@ export class HudController {
     this.toastTimer = 3.8;
   }
 
-  update(dt, physics, timeSec, drivingStarted, autoSteer = false, traffic = null) {
+  update(dt, physics, timeSec, drivingStarted, autoSteer = false, traffic = null, sirenActive = false) {
     if (drivingStarted && !this.finishShown) {
       this.driveTime += dt;
       if (physics.speedKmh > this.maxSpeedKmh) this.maxSpeedKmh = physics.speedKmh;
@@ -196,7 +196,7 @@ export class HudController {
     }
     if (this.elAggAlert) {
       const alertType = drivingStarted && traffic ? traffic.activeAlert : null;
-      this.elAggAlert.classList.remove('alert-success', 'alert-retaliate');
+      this.elAggAlert.classList.remove('alert-success', 'alert-retaliate', 'alert-siren');
       if (alertType === 'retaliated_fall') {
         this.elAggAlert.textContent = '💥 報復成功！煽り車がハンドルミスで高架から転落！';
         this.elAggAlert.classList.add('alert-success');
@@ -211,6 +211,10 @@ export class HudController {
           ? `🔥 自動報復中：煽り車両をパッシング追尾 (${prog}%)`
           : `🔥 煽り返し・報復中！ (${prog}%)`;
         this.elAggAlert.classList.add('alert-retaliate');
+        this.elAggAlert.classList.remove('hidden');
+      } else if (sirenActive && drivingStarted) {
+        this.elAggAlert.textContent = '🚨 緊急走行中・サイレン吹鳴（周辺車両が自動で退避）';
+        this.elAggAlert.classList.add('alert-siren');
         this.elAggAlert.classList.remove('hidden');
       } else if (alertType === 'rear') {
         this.elAggAlert.textContent = '⚠ 後方車両 急接近・パッシング';

@@ -19,6 +19,8 @@ export class ShutoAudioEngine {
     this.blinkerTimer = 0;
     this.blinkerPhase = false;
     this.hornActive = false;
+    this.sirenActive = false;
+    this.sirenPhase = 0;
     this.prevGear = 4;
     this._iosAudioEl = null;
   }
@@ -498,6 +500,52 @@ export class ShutoAudioEngine {
     osc.stop(now + 0.022);
   }
 
+  setSiren(active) {
+    this.sirenActive = !!active;
+    if (this.sirenActive) this.unlock();
+    if (!this.initialized || !this.sirenGain) return;
+    const now = this.ctx.currentTime;
+    if (!this.sirenActive) {
+      this.sirenGain.gain.setTargetAtTime(0.0, now, 0.08);
+    }
+  }
+
+  _ensureSirenNodes() {
+    if (this.sirenOsc1 || !this.ctx) return;
+    const ctx = this.ctx;
+
+    // Authentic Japanese Police Patrol Car PATLITE wail (dual detuned horn oscillators + megaphone filter)
+    this.sirenOsc1 = ctx.createOscillator();
+    this.sirenOsc1.type = 'sawtooth';
+    this.sirenOsc1.frequency.value = 780;
+
+    this.sirenOsc2 = ctx.createOscillator();
+    this.sirenOsc2.type = 'triangle';
+    this.sirenOsc2.frequency.value = 786;
+
+    const sirenMix = ctx.createGain();
+    sirenMix.gain.value = 0.55;
+
+    this.sirenFilter = ctx.createBiquadFilter();
+    this.sirenFilter.type = 'bandpass';
+    this.sirenFilter.frequency.value = 1150;
+    this.sirenFilter.Q.value = 1.65;
+
+    this.sirenGain = ctx.createGain();
+    this.sirenGain.gain.value = 0.0;
+
+    this.sirenOsc1.connect(sirenMix);
+    this.sirenOsc2.connect(sirenMix);
+    sirenMix.connect(this.sirenFilter);
+    this.sirenFilter.connect(this.sirenGain);
+    // Routed to BOTH dryBus and wetBus so Yamate Tunnel echoes dramatically!
+    this.sirenGain.connect(this.dryBus);
+    this.sirenGain.connect(this.wetBus);
+
+    this.sirenOsc1.start();
+    this.sirenOsc2.start();
+  }
+
   /**
    * Continuous per-frame audio modulation tied directly to vehicle physics & tunnel state.
    */
@@ -544,6 +592,25 @@ export class ShutoAudioEngine {
     this.squealFilter.frequency.setTargetAtTime(1240 + physics.slipIntensity * 320, now, 0.05);
     this.squealGain.gain.setTargetAtTime(physics.slipIntensity * 0.14, now, 0.04);
     this.scrapeGain.gain.setTargetAtTime(physics.wallScrape * 0.16, now, 0.04);
+
+    // 4.5 Authentic Japanese Police Patrol Car Siren (ウ〜ウ〜 PATLITE sweep!)
+    if (this.sirenActive) {
+      this._ensureSirenNodes();
+      // Classic 4.2s Japanese patrol wail (slightly faster urgency sweep above 180 km/h!)
+      const sweepRate = speedKmh > 180 ? 2.05 : 1.48;
+      this.sirenPhase += dt * sweepRate;
+      // Smooth asymmetric rise & fall just like real Tokyo Metropolitan Police SAP-520 sirens!
+      const wave = 0.5 - 0.5 * Math.cos(this.sirenPhase);
+      const shaped = Math.pow(wave, 0.85);
+      const freq = 690 + shaped * 310; // 690 Hz -> 1000 Hz authentic patrol tone
+      this.sirenOsc1.frequency.setTargetAtTime(freq, now, 0.03);
+      this.sirenOsc2.frequency.setTargetAtTime(freq * 1.006, now, 0.03);
+      this.sirenFilter.frequency.setTargetAtTime(freq * 1.35, now, 0.04);
+      const sirenVol = (isCockpit ? 0.13 : 0.21) * (1 + tFact * 0.22);
+      this.sirenGain.gain.setTargetAtTime(sirenVol, now, 0.05);
+    } else if (this.sirenGain) {
+      this.sirenGain.gain.setTargetAtTime(0.0, now, 0.08);
+    }
 
     // 5. One-Shot Physical Events
     if (physics.jointBumpFront) {

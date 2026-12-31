@@ -471,6 +471,21 @@ export class TrafficManager {
     const f = this.spline.getFrameAt(v.s);
     const maxLat = f.halfWidth - 1.25;
     const gap = playerPhysics.s - v.s; // >0 = behind player
+
+    // When Patrol Car siren is blaring, even aggressors yield to the shoulder & back off!
+    if (playerActions.siren && gap > -185 && gap < 60) {
+      if (v.provoked && this._evaluateRetaliation(v, dt, playerPhysics, playerActions, timeSec, audioEngine)) return;
+      const yieldSide = v.lateral > playerPhysics.lateral + 0.6 && playerPhysics.lateral < -0.8 ? 1 : -1;
+      const shoulder = yieldSide * (f.halfWidth - 1.18);
+      v.lateral += (shoulder - v.lateral) * Math.min(1, dt * 5.0);
+      const yieldSpd = Math.min(14.5, Math.max(9.0, v.speed * 0.85));
+      v.speed += (yieldSpd - v.speed) * Math.min(1, dt * 3.8);
+      v.s += v.speed * dt;
+      if (v.s > this.spline.totalLength - 40) v.s = 20;
+      if (v.beamLight) v.beamLight.visible = false;
+      return;
+    }
+
     v.phaseTimer += dt;
     v.honkCooldown = Math.max(0, v.honkCooldown - dt);
     v.weavePhase += dt * 2.8;
@@ -578,6 +593,21 @@ export class TrafficManager {
     const f = this.spline.getFrameAt(v.s);
     const maxLat = f.halfWidth - 1.25;
     const aheadDist = v.s - playerPhysics.s;
+
+    // When Patrol Car siren is blaring, front aggressors yield cleanly out of the pursuit corridor!
+    if (playerActions.siren && aheadDist > -20 && aheadDist < 185) {
+      if (v.provoked && this._evaluateRetaliation(v, dt, playerPhysics, playerActions, timeSec, audioEngine)) return;
+      const yieldSide = v.lateral > playerPhysics.lateral + 0.6 && playerPhysics.lateral < -0.8 ? 1 : -1;
+      const shoulder = yieldSide * (f.halfWidth - 1.18);
+      v.lateral += (shoulder - v.lateral) * Math.min(1, dt * 5.2);
+      const yieldSpd = Math.min(14.5, Math.max(9.0, v.speed * 0.85));
+      v.speed += (yieldSpd - v.speed) * Math.min(1, dt * 3.8);
+      v.s += v.speed * dt;
+      if (v.s > this.spline.totalLength - 40) v.s = 120;
+      if (v.beamLight) v.beamLight.visible = false;
+      return;
+    }
+
     v.phaseTimer += dt;
     v.weavePhase += dt * 3.2;
 
@@ -699,10 +729,24 @@ export class TrafficManager {
       const f = this.spline.getFrameAt(v.s);
 
       const isTwoLane = f.halfWidth < 5.35;
-      const targetLat = isTwoLane ? (v.laneIdx <= 0 ? -2.1 : 2.1) : v.laneIdx * 3.45;
-      v.lateral += (targetLat - v.lateral) * Math.min(1, dt * 2.5);
-
+      let targetLat = isTwoLane ? (v.laneIdx <= 0 ? -2.1 : 2.1) : v.laneIdx * 3.45;
+      let latRate = 2.5;
       let targetSpd = v.desiredSpeed;
+
+      // === EMERGENCY VEHICLE YIELDING: All traffic smoothly pulls aside when Patrol Siren is ON! ===
+      const aheadOfPlayer = v.s - playerPhysics.s;
+      const sirenYielding = playerActions.siren && aheadOfPlayer > -18 && aheadOfPlayer < 195;
+      if (sirenYielding) {
+        // Pull cleanly to the far-left shoulder (or far-right if player is hugging left & car is already on right!)
+        const shoulderOffset = f.halfWidth - 1.15;
+        const yieldRight = v.lateral > 1.2 && playerPhysics.lateral < -1.0;
+        targetLat = yieldRight ? shoulderOffset : -shoulderOffset;
+        latRate = 5.4;
+        targetSpd = Math.min(targetSpd, 13.5);
+      }
+
+      v.lateral += (targetLat - v.lateral) * Math.min(1, dt * latRate);
+
       if (v.s > 5950 && v.s < 7460) targetSpd = Math.min(targetSpd, 13.5);
       else if (v.s > 2550 && v.s < 3120) targetSpd = Math.min(targetSpd, 19.5);
 

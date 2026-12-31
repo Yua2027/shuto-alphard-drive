@@ -45,6 +45,8 @@ class ShutoAlphardApp {
     this.cameraModeIdx = 0;
     this.timeIdx = 0; // Default: 深夜 Night
     this.paintIdx = 0;
+    this.vehicleType = 'alphard'; // 'alphard' | 'patrol'
+    this.sirenActive = false;
     this.orbitAngle = 0.72;
     this.simTime = 0;
 
@@ -120,6 +122,7 @@ class ShutoAlphardApp {
     const loader = new GLTFLoader();
     const assetList = [
       ['alphard', 'models/alphard.glb'],
+      ['patrol', 'models/patrol_car.glb'],
       ['sedan', 'models/traffic_sedan.glb'],
       ['taxi', 'models/traffic_taxi.glb'],
       ['van', 'models/traffic_van.glb'],
@@ -150,7 +153,13 @@ class ShutoAlphardApp {
       })
     );
 
-    this.alphard = new AlphardRig(this.scene, loaded.alphard || new THREE.Group(), BASE_URL);
+    this.alphard = new AlphardRig(
+      this.scene,
+      loaded.alphard || new THREE.Group(),
+      BASE_URL,
+      loaded.patrol || null
+    );
+    this.setVehicleType(this.vehicleType);
 
     this.world.populateBlenderProps({
       jetfan: loaded.jetfan,
@@ -179,6 +188,9 @@ class ShutoAlphardApp {
   startDrive() {
     this.drivingStarted = true;
     this.audio.init();
+    if (this.sirenActive && this.vehicleType === 'patrol') {
+      this.audio.setSiren(true);
+    }
     document.getElementById('launch-overlay')?.classList.add('hidden');
     document.getElementById('hud-root')?.classList.remove('hidden');
     this.hud.resetStats();
@@ -200,6 +212,63 @@ class ShutoAlphardApp {
     this.hud.showSectionToast(this.spline.getSectionAt(this.physics.s));
   }
 
+  setVehicleType(type) {
+    const next = type === 'patrol' ? 'patrol' : 'alphard';
+    this.vehicleType = next;
+    if (this.alphard) this.alphard.setVehicleType(next);
+
+    // Turning off patrol siren automatically if switching back to Alphard
+    if (next !== 'patrol' && this.sirenActive) {
+      this.toggleSiren(false);
+    }
+
+    const isPatrol = next === 'patrol';
+    document.querySelectorAll('#launch-vehicle-pills .pill').forEach((el) => {
+      el.classList.toggle('active', el.dataset.vehicle === next);
+    });
+    const btnVeh = document.getElementById('btn-vehicle');
+    if (btnVeh) {
+      btnVeh.textContent = isPatrol ? '🚓 パトカー' : '🚐 アルファード';
+      btnVeh.classList.toggle('active-patrol', isPatrol);
+    }
+    const mobVeh = document.getElementById('mob-btn-vehicle');
+    if (mobVeh) {
+      mobVeh.textContent = isPatrol ? '🚓 パトカー' : '🚐 アルファード';
+      mobVeh.classList.toggle('active-patrol', isPatrol);
+    }
+    // Show Siren controls whenever driving the Police Patrol Car!
+    document.getElementById('btn-siren')?.classList.toggle('hidden', !isPatrol);
+    document.getElementById('mob-btn-siren')?.classList.toggle('hidden', !isPatrol);
+
+    // Refresh paint label (パール白 vs 警視庁パンダ)
+    this.setPaint(PAINT_ORDER[this.paintIdx]);
+    this.camInitialized = false;
+  }
+
+  toggleSiren(forceVal = null) {
+    if (this.vehicleType !== 'patrol') {
+      this.sirenActive = false;
+      this.audio.setSiren(false);
+      return;
+    }
+    this.sirenActive = forceVal !== null ? !!forceVal : !this.sirenActive;
+    if (this.drivingStarted && !this.audio.initialized && !this.audio.muted) {
+      this.audio.init();
+    }
+    this.audio.setSiren(this.sirenActive);
+
+    const btn = document.getElementById('btn-siren');
+    if (btn) {
+      btn.textContent = this.sirenActive ? '🚨 サイレン: ON' : '🚨 サイレン: OFF';
+      btn.classList.toggle('active-siren', this.sirenActive);
+    }
+    const mobBtn = document.getElementById('mob-btn-siren');
+    if (mobBtn) {
+      mobBtn.textContent = this.sirenActive ? '🚨 吹鳴中' : '🚨 サイレン';
+      mobBtn.classList.toggle('active-siren', this.sirenActive);
+    }
+  }
+
   setTimeOfDay(key) {
     const idx = TIME_ORDER.indexOf(key);
     if (idx >= 0) this.timeIdx = idx;
@@ -217,7 +286,8 @@ class ShutoAlphardApp {
     const pKey = PAINT_ORDER[this.paintIdx];
     if (this.alphard) this.alphard.setPaint(pKey);
     const btn = document.getElementById('btn-paint');
-    if (btn) btn.textContent = ALPHARD_PAINTS[pKey].labelJa;
+    const info = ALPHARD_PAINTS[pKey];
+    if (btn) btn.textContent = this.vehicleType === 'patrol' ? info.patrolLabelJa : info.labelJa;
     document.querySelectorAll('#launch-paint-pills .pill').forEach((el) => {
       el.classList.toggle('active', el.dataset.paint === pKey);
     });
@@ -229,6 +299,8 @@ class ShutoAlphardApp {
     const mode = CAMERA_MODES[this.cameraModeIdx];
     const btn = document.getElementById('btn-cam');
     if (btn) btn.textContent = `視点: ${mode.labelJa}`;
+    const mobCam = document.getElementById('mob-btn-cam');
+    if (mobCam) mobCam.textContent = `📷 ${mode.labelJa}`;
     // Automatically adapt HUD opacity & compactness in Driver Cockpit POV!
     document.body.classList.toggle('cockpit-mode', mode.id === 'cockpit');
     this.camInitialized = false;
@@ -237,7 +309,6 @@ class ShutoAlphardApp {
   toggleAutoSteer(forceVal = null) {
     this.autoSteer = forceVal !== null ? !!forceVal : !this.autoSteer;
     if (this.autoSteer) {
-      // Lock cleanly onto the player's current lateral lane position!
       const hw = this.physics.roadFrame.halfWidth;
       const curLat = THREE.MathUtils.clamp(this.physics.lateral, -(hw - 1.65), hw - 1.65);
       this.autoSteerLaneLat = curLat;
@@ -248,6 +319,11 @@ class ShutoAlphardApp {
     if (btn) {
       btn.textContent = this.autoSteer ? '自動操舵: ON' : '自動操舵: OFF';
       btn.classList.toggle('active-lta', this.autoSteer);
+    }
+    const mobAuto = document.getElementById('mob-btn-auto');
+    if (mobAuto) {
+      mobAuto.textContent = this.autoSteer ? '🤖 自動ON' : '🤖 自動OFF';
+      mobAuto.classList.toggle('active-lta', this.autoSteer);
     }
   }
 
@@ -330,6 +406,10 @@ class ShutoAlphardApp {
         this.physics.blinker = this.physics.blinker === 2 ? 0 : 2;
       } else if (code === 'KeyF') {
         this.audio.setHorn(true);
+      } else if (code === 'KeyJ') {
+        if (this.vehicleType === 'patrol') this.toggleSiren();
+      } else if (code === 'KeyB') {
+        this.setVehicleType(this.vehicleType === 'patrol' ? 'alphard' : 'patrol');
       } else if (code === 'KeyT') {
         this.hud.toggleTelemetry();
       } else if (code === 'KeyP') {
@@ -347,6 +427,9 @@ class ShutoAlphardApp {
     });
 
     document.getElementById('btn-start-drive')?.addEventListener('click', () => this.startDrive());
+    document.querySelectorAll('#launch-vehicle-pills .pill').forEach((btn) => {
+      btn.addEventListener('click', () => this.setVehicleType(btn.dataset.vehicle));
+    });
     document.querySelectorAll('#launch-time-pills .pill').forEach((btn) => {
       btn.addEventListener('click', () => this.setTimeOfDay(btn.dataset.time));
     });
@@ -354,11 +437,47 @@ class ShutoAlphardApp {
       btn.addEventListener('click', () => this.setPaint(btn.dataset.paint));
     });
 
-    document.getElementById('btn-autosteer')?.addEventListener('click', () => this.toggleAutoSteer());
-    document.getElementById('btn-cam')?.addEventListener('click', () => {
+    const cycleCam = () => {
       this.cameraModeIdx = (this.cameraModeIdx + 1) % CAMERA_MODES.length;
       this.setCameraMode(CAMERA_MODES[this.cameraModeIdx].id);
-    });
+    };
+    const toggleVehicle = () => {
+      this.setVehicleType(this.vehicleType === 'patrol' ? 'alphard' : 'patrol');
+    };
+
+    // Instant zero-delay tap helper for Mobile Ergonomic Quick-Action Dock (works WHILE holding ACCEL!)
+    const bindInstantTap = (id, fn) => {
+      const el = document.getElementById(id);
+      if (!el) return;
+      el.addEventListener(
+        'touchstart',
+        (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          el.classList.add('pressed');
+          fn();
+        },
+        { passive: false }
+      );
+      const clearPress = () => el.classList.remove('pressed');
+      el.addEventListener('touchend', clearPress, { passive: true });
+      el.addEventListener('touchcancel', clearPress, { passive: true });
+      el.addEventListener('click', (ev) => {
+        ev.preventDefault();
+        fn();
+      });
+    };
+
+    document.getElementById('btn-vehicle')?.addEventListener('click', toggleVehicle);
+    document.getElementById('btn-siren')?.addEventListener('click', () => this.toggleSiren());
+    document.getElementById('btn-autosteer')?.addEventListener('click', () => this.toggleAutoSteer());
+    document.getElementById('btn-cam')?.addEventListener('click', cycleCam);
+
+    bindInstantTap('mob-btn-cam', cycleCam);
+    bindInstantTap('mob-btn-auto', () => this.toggleAutoSteer());
+    bindInstantTap('mob-btn-vehicle', toggleVehicle);
+    bindInstantTap('mob-btn-siren', () => this.toggleSiren());
+
     document.getElementById('btn-time')?.addEventListener('click', () => {
       this.timeIdx = (this.timeIdx + 1) % TIME_ORDER.length;
       this.setTimeOfDay(TIME_ORDER[this.timeIdx]);
@@ -527,8 +646,10 @@ class ShutoAlphardApp {
     const fCurve = this.spline.getFrameAt(lookS);
     const avgCurv = fNow.curvature * 0.62 + fCurve.curvature * 0.38;
 
-    // 1. Decide target lane naturally (manual bias > emergency avoidance > auto-retaliation > clear lane flow)
+    // 1. Decide target lane naturally (manual bias > siren road-following > car avoidance > auto-retaliation)
     let laneChangeSpeed = 2.6;
+    const isSirenCruise = this.vehicleType === 'patrol' && this.sirenActive;
+
     if (Math.abs(manualSteerBias) > 0.05) {
       this.autoSteerGoalLat = THREE.MathUtils.clamp(
         this.autoSteerLaneLat - manualSteerBias * 3.8 * dt,
@@ -536,6 +657,26 @@ class ShutoAlphardApp {
         maxSafeLat
       );
       this.autoSteerLaneLat = this.autoSteerGoalLat;
+    } else if (isSirenCruise) {
+      // === PATROL SIREN ROAD-FOLLOWING MODE (道なりに沿って走行!) ===
+      // All cars yield to the shoulders when siren is blaring -> glide cleanly along the open pursuit corridor!
+      const corridorLat = fNow.halfWidth > 5.4 ? 0.95 : 0.72;
+      let goal = THREE.MathUtils.clamp(corridorLat, -maxSafeLat, maxSafeLat);
+      // Light safety nudge only if a yielding vehicle right ahead (< 26m) hasn't finished pulling completely off yet
+      for (let i = 0; i < trafficVehicles.length; i++) {
+        const tv = trafficVehicles[i];
+        if (tv.phase === 'crash_fall' && (tv.fallY || 0) < -0.6) continue;
+        const gap = tv.s - p.s;
+        if (gap > 3.5 && gap < 26.0 && Math.abs(tv.lateral - goal) < 2.25) {
+          goal = tv.lateral <= 0 ? Math.min(maxSafeLat, tv.lateral + 2.75) : Math.max(-maxSafeLat, tv.lateral - 2.75);
+          laneChangeSpeed = 4.2;
+          break;
+        }
+      }
+      this.autoSteerGoalLat = THREE.MathUtils.clamp(goal, -maxSafeLat, maxSafeLat);
+      const diffGoal = this.autoSteerGoalLat - this.autoSteerLaneLat;
+      const maxStep = laneChangeSpeed * dt;
+      this.autoSteerLaneLat += THREE.MathUtils.clamp(diffGoal, -maxStep, maxStep);
     } else {
       // Check immediate close-in hazard (< 24m ahead) so human reflex kicks in promptly if cut off
       let urgentThreat = false;
@@ -850,11 +991,12 @@ class ShutoAlphardApp {
       this.physics.resetAt(80, 0.0);
     }
 
-    // Visual & AI retaliation flags (manual high-beam/horn OR Auto-Drive automatic retaliation!)
+    // Visual, Siren, & AI retaliation flags (manual high-beam/horn OR Auto-Drive automatic retaliation!)
+    const sirenOn = this.vehicleType === 'patrol' && this.sirenActive;
     const isFlashing = this.manualFlashTimer > 0 || this.touchState.retaliate || this.autoRetaliateFlashing;
     const isHonking = this.keys.has('KeyF') || this.touchState.retaliate || (this.autoSteer && this.autoRetaliateFlashing);
 
-    // Temporarily pulse Alphard's actual high beams when flashing for retaliation!
+    // Temporarily pulse vehicle high beams when flashing for retaliation!
     const savedHighBeam = this.physics.highBeam;
     if (isFlashing) this.physics.highBeam = true;
 
@@ -864,7 +1006,7 @@ class ShutoAlphardApp {
         this.physics,
         this.drivingStarted ? this.audio : null,
         this.simTime,
-        { flashing: isFlashing, honking: isHonking },
+        { flashing: isFlashing, honking: isHonking, siren: sirenOn },
         this.crashEffects
       );
     }
@@ -882,7 +1024,8 @@ class ShutoAlphardApp {
       tailgateFlash,
       frontBrakeGlow,
       this.crashEffects,
-      dt
+      dt,
+      sirenOn
     );
     this.physics.highBeam = savedHighBeam;
 
@@ -894,7 +1037,7 @@ class ShutoAlphardApp {
     this.audio.update(dt, this.physics, isCockpit);
 
     this._updateCamera(dt);
-    this.hud.update(dt, this.physics, this.simTime, this.drivingStarted, this.autoSteer, this.traffic);
+    this.hud.update(dt, this.physics, this.simTime, this.drivingStarted, this.autoSteer, this.traffic, sirenOn);
 
     this.composer.render();
   }

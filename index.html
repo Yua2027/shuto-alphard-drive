@@ -2,11 +2,11 @@
 <html lang="ja">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
     <title>SHUTO ALPHARD DRIVE — 首都高 湾岸線・山手トンネル・3号渋谷線</title>
     <meta
       name="description"
-      content="40系トヨタ アルファードで首都高 湾岸線から大井JCT、山手トンネル、大橋JCT螺旋ループを経て3号渋谷線まで実写級3Dとリアル物理・音響で走破するドライブシミュレーター"
+      content="40系トヨタ アルファードや警視庁パトカーで首都高 湾岸線から大井JCT、山手トンネル、大橋JCT螺旋ループを経て3号渋谷線まで実写級3Dとリアル物理・音響で走破するドライブシミュレーター"
     />
     <link
       rel="icon"
@@ -50,6 +50,13 @@
 
         <div class="launch-options">
           <div class="opt-group">
+            <label>車種選択 / VEHICLE</label>
+            <div class="pill-row" id="launch-vehicle-pills">
+              <button class="pill active" data-vehicle="alphard">🚐 40系 アルファード</button>
+              <button class="pill" data-vehicle="patrol">🚓 警視庁 パトカー</button>
+            </div>
+          </div>
+          <div class="opt-group">
             <label>時間帯 / ATMOSPHERE</label>
             <div class="pill-row" id="launch-time-pills">
               <button class="pill active" data-time="night">深夜 Night</button>
@@ -58,11 +65,11 @@
             </div>
           </div>
           <div class="opt-group">
-            <label>アルファード ボディカラー</label>
+            <label>ボディカラー / パトカー仕様</label>
             <div class="pill-row" id="launch-paint-pills">
-              <button class="pill active" data-paint="pearl">プラチナホワイトパール</button>
-              <button class="pill" data-paint="black">ブラック</button>
-              <button class="pill" data-paint="silver">シルバーメタリック</button>
+              <button class="pill active" data-paint="pearl">パール白 / パンダ</button>
+              <button class="pill" data-paint="black">ブラック / 覆面黒</button>
+              <button class="pill" data-paint="silver">シルバー / 覆面銀</button>
             </div>
           </div>
         </div>
@@ -76,8 +83,8 @@
           <div><kbd>W</kbd><kbd>↑</kbd> アクセル (2連打で急加速!)</div>
           <div><kbd>S</kbd><kbd>↓</kbd> ブレーキ / 後退</div>
           <div><kbd>A</kbd><kbd>D</kbd> ステアリング</div>
-          <div><kbd>G</kbd> 自動運転 (自動操舵＆自動報復)</div>
-          <div><kbd>C</kbd> 視点切替 / <kbd>Q</kbd><kbd>E</kbd> シフト</div>
+          <div><kbd>G</kbd> 自動運転 / <kbd>B</kbd> 車種切替</div>
+          <div><kbd>C</kbd> 視点切替 / <kbd>J</kbd> サイレン(パトカー)</div>
           <div><kbd>L</kbd> パッシング / <kbd>F</kbd> ホーン (報復)</div>
         </div>
       </div>
@@ -117,8 +124,10 @@
       <!-- Top-Right: Compact Interactive Controls Strip -->
       <div class="top-toolbar">
         <div class="toolbar-row">
-          <button id="btn-autosteer" class="tool-btn" title="自動運転：ハンドル自動操作 (G)">自動操舵: OFF</button>
-          <button id="btn-cam" class="tool-btn" title="視点切替 (C)">視点: 後方</button>
+          <button id="btn-vehicle" class="tool-btn mobile-dup-hide" title="車種切替 (B)">🚐 アルファード</button>
+          <button id="btn-siren" class="tool-btn hidden mobile-dup-hide" title="パトカー サイレン切替 (J)">🚨 サイレン: OFF</button>
+          <button id="btn-autosteer" class="tool-btn mobile-dup-hide" title="自動運転：ハンドル自動操作 (G)">自動操舵: OFF</button>
+          <button id="btn-cam" class="tool-btn mobile-dup-hide" title="視点切替 (C)">視点: 後方</button>
           <button id="btn-time" class="tool-btn" title="時間帯切替">深夜</button>
           <button id="btn-paint" class="tool-btn" title="ボディカラー">パール白</button>
           <button id="btn-mode" class="tool-btn" title="走行モード (M)">NORMAL</button>
@@ -195,6 +204,14 @@
           </div>
         </div>
       </section>
+
+      <!-- Mobile Ergonomic Thumb Quick-Action Dock (Camera View, Auto-Steer, Patrol Car, Siren!) -->
+      <div id="mobile-quick-dock" class="mobile-quick-dock">
+        <button id="mob-btn-cam" class="mob-quick-btn mob-cam-btn" title="視点切替">📷 後方</button>
+        <button id="mob-btn-auto" class="mob-quick-btn" title="自動操舵">🤖 自動OFF</button>
+        <button id="mob-btn-vehicle" class="mob-quick-btn" title="車種切替">🚐 アルファード</button>
+        <button id="mob-btn-siren" class="mob-quick-btn hidden" title="サイレン">🚨 サイレン</button>
+      </div>
 
       <!-- Mobile / Touch On-Screen Driving Pad -->
       <div id="touch-controls" class="touch-controls">
